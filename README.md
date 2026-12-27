@@ -19,19 +19,35 @@ beehaus setup
 
 `setup` shows you what it found and asks before it adds anything. It can connect Claude Code and Codex for you. For other agents it prints the lines to paste. After that, ask your agent about something from last month.
 
-## Does it send my chats anywhere?
+## How it works
 
-No. There is no network code in it, and a test fails if somebody adds any. When your agent reads a hit, that text goes to your AI provider, same as everything else you show it.
+1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your files stay as they are.
+2. **It cuts out the keys.** Before anything is stored. `the staging password is hunter2` becomes `the staging password is [removed: SECRET]`.
+3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on. That list is one SQLite file on your disk.
+4. **Your agent asks.** It sends a few words through MCP. Beehaus looks up where they meet and sends back the best passages, with the date and the place. On our 793 chats that takes about 10 milliseconds.
+5. **Your agent reads on.** Every hit knows its line, so the agent opens the chat right there and not from the top.
 
-## So what does the AI do?
+Nothing runs in the background. Beehaus starts with your agent and stops with it. When a search comes more than a minute after the last look, it also picks up what's new, and it only reads files that changed.
 
-There isn't any. It calls no model and writes no summaries. Your words go in and the same words come out.
+## Why it's built like this
 
-## What about the API key I pasted in March?
+**Does it send my chats anywhere?** No. There is no network code in it, and a test fails if somebody adds any. When your agent reads a hit, that text goes to your AI provider, same as everything else you show it.
 
-Anything that looks like a key or a password is cut out before the text is stored. That catches the usual forms, not every one, so don't treat the index as a safe. [docs/SAFETY.md](docs/SAFETY.md) says what is covered and [what is not](docs/SAFETY.md#known-limits). Every statement in there has a test.
+**So what does the AI do?** There isn't any. It calls no model and writes no summaries. Your words go in and the same words come out. A summary is written before anybody knows the question, so the part you need later is the part it leaves out.
 
-Old chats can also contain web pages that try to give your agent orders. Beehaus marks everything it returns as quoted text, so that your agent can tell the difference.
+**Why words and not embeddings?** Embeddings need a model, and that's a big download or a paid service that reads all your chats. Also, what you look for is mostly exact: an error message, a file name, a flag. A word search finds exactly that, and you can see why. The price is that "car" won't find "vehicle". Your agent can try again with another word.
+
+**Why one SQLite file?** There's no server to set up and nothing to keep running. SQLite comes with Python, and full-text search comes with SQLite. You can copy the file, look into it, or delete it.
+
+**Why no packages?** This program reads all your chats. Every package it pulled in could do that too. So it's Python's standard library and nothing else.
+
+**What about the API key I pasted in March?** Anything that looks like a key or a password is cut out before the text is stored. Your chat file still has it, so when your agent opens a hit, the text goes through the same filter again. That catches the usual forms, not every one, so don't treat the index as a safe. [docs/SAFETY.md](docs/SAFETY.md) says what is covered and [what is not](docs/SAFETY.md#known-limits). Every statement in there has a test.
+
+**Can a web page in an old chat trick my agent?** It could try. So `read` only opens files that a search in the same session returned, and only in the folders you picked. Everything comes back as a quote with a random number on it, and text inside a chat can't close that quote. No tool can promise that an agent never falls for something, but yours can tell a quote from your orders.
+
+**Why MCP?** Because it's the one plug nearly every coding agent has. One index, and Codex can find what Claude Code did.
+
+The long version, with the search steps, the ranking and the table layout, is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 ## What can my agent do with it?
 

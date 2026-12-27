@@ -109,6 +109,21 @@ class SearchRelaxOrderingTest(unittest.TestCase):
         self.answer(self.run_search(fx, "alpha AND bravo"), 0, '"alpha" AND "AND" AND "bravo"', [])
         self.answer(self.run_search(fx, "NEAR alpha NOT bravo"), 1, '"alpha"', ["a"])
 
+    def test_a_whole_sentence_finds_the_only_chat_of_a_new_user(self):
+        # No padding files here: in an index this small every word is in more than half of the passages.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "docs"
+            root.mkdir()
+            (root / "shop.md").write_text(
+                "the login on the shop is broken, the browser throws the cookie away\n", encoding="utf-8"
+            )
+            reg = config.default_config(
+                [{"id": "fixture", "root": str(root.resolve()), "kind": "doc", "visibility": "local"}]
+            )
+            writer.reindex(Path(tmp) / "db", reg)
+            res = self.run_search((Path(tmp) / "db", reg), "how did we fix the login cookie on the shop")
+            self.answer(res, 2, '"login" AND "cookie" AND "shop"', ["shop"])
+
     def test_coverage_ranks_rows_missing_a_common_token_first(self):
         docs = {"a": "rareone raretwo shared", "b": "shared usual rareone"}
         docs.update({"c%d" % n: "shared usual extra%d" % n for n in range(10)})

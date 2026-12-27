@@ -5,6 +5,8 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 ## Unreleased
 
 - `beehaus --version`.
+- A question in a whole sentence now also finds something when there are only a few chats in the index.
+- [How it works](docs/HOW-IT-WORKS.md), and why it was built that way.
 
 ## 1.0.0
 

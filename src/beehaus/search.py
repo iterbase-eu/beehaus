@@ -51,6 +51,9 @@ RELAX_CAP = 10
 RELAX_MAX_EXPR = 1900
 RELAX_MAX_MATCH = 9
 RELAX_MAX_CANDIDATES = 24
+# A word counts as too common when more than half of all passages have it. In a small index that
+# would be nearly every word, so the rule starts at this many passages.
+RELAX_COMMON_MIN_CHUNKS = 20
 RELAX_WEIGHT = {
     "ident": 0.1353352832366127,
     "number": 0.36787944117144233,
@@ -401,7 +404,11 @@ def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> lis
         n_chunks = 1
         df = {token: None for token in content}
 
-    common = [token for token in content if df[token] is not None and df[token] * 2 > n_chunks]
+    common = [
+        token
+        for token in content
+        if n_chunks >= RELAX_COMMON_MIN_CHUNKS and df[token] is not None and df[token] * 2 > n_chunks
+    ]
     filler += common
     content = [token for token in content if token not in common]
     present = [token for token in content if df[token] != 0]
