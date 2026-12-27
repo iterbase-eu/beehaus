@@ -217,8 +217,12 @@ def _how_many(count: int, thing: str) -> str:
 
 
 def _short_path(path: str | Path) -> str:
-    text, home = str(path), str(home_dir())
-    return escape_terminal_text("~" + text[len(home) :] if text.startswith(home + os.sep) else text)
+    """Show a path below the home folder with ~, also when the home folder is reached through a link."""
+    text = str(path)
+    for home in (str(home_dir()), os.path.realpath(home_dir())):
+        if text.startswith(home + os.sep):
+            text = "~" + text[len(home) :]
+    return escape_terminal_text(text)
 
 
 def _ask_chat_sources(discovered: list[dict[str, Any]]) -> list[dict[str, Any]]:
