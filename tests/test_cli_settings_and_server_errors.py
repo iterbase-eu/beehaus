@@ -20,6 +20,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+import beehaus
 from beehaus import cli, config, mcp_server, recall, register, search, writer
 
 
@@ -62,6 +63,14 @@ class CliSettingsAndServerErrorsTest(unittest.TestCase):
         script.write_text(body, encoding="utf-8")
         script.chmod(0o755)
         return script
+
+    def test_version_option_prints_the_package_version(self):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), self.assertRaises(SystemExit) as stopped:
+            cli.main(["--version"])
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"beehaus {beehaus.__version__}")
+        self.assertIn(f'version = "{beehaus.__version__}"', (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
     def test_second_setup_preserves_state_and_add_remove_refresh_index(self):
         log_file = self.base / "calls.log"

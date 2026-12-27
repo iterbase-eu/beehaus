@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import LAUNCHER_ARG_PREFIX, sanitize_sys_path, set_launcher_path
+from . import LAUNCHER_ARG_PREFIX, __version__, sanitize_sys_path, set_launcher_path
 
 sanitize_sys_path()
 
@@ -852,6 +852,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="beehaus", description="Local search for AI agent chats and project folders.")
+    parser.add_argument("--version", action="version", version=f"beehaus {__version__}")
     sub = parser.add_subparsers(dest="command")
 
     p_setup = sub.add_parser("setup", help="Configure chat sources, project folders, and optional agent hooks.")

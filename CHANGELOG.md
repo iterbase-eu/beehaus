@@ -2,6 +2,10 @@
 
 All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are documented in this file.
 
+## Unreleased
+
+- `beehaus --version`.
+
 ## 1.0.0
 
 First public release of Beehaus.

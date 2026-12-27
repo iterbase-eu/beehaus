@@ -4,7 +4,7 @@ Complete reference for Beehaus CLI commands, MCP tools, file locations, and manu
 
 ## Commands
 
-Run `beehaus --help` or `beehaus <command> --help` for built-in usage text.
+Run `beehaus --help` or `beehaus <command> --help` for built-in usage text, and `beehaus --version` to see which version you have.
 
 ### `beehaus setup`
 
