@@ -7,7 +7,7 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 - `beehaus --version`.
 - A question in a whole sentence now also finds something when there are only a few chats in the index.
 - `beehaus setup` asks only about agents that have chats here, in plain words, and ends with what to do next. It never connects an agent without a typed yes.
-- [How it works](docs/HOW-IT-WORKS.md), and why it was built that way.
+- The README explains [the machine](README.md#the-machine): the database, the search steps, the ranking, and why there are no vectors.
 
 ## 1.0.0
 

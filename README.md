@@ -6,6 +6,8 @@ It's in a chat from October. Your coding agent can't see that chat, so it asks y
 
 It is a search index over your old chats with Claude Code, Codex, Antigravity and Gemini CLI, plus the notes in any folder you pick. Your agent uses it through MCP. You can use it in the terminal.
 
+[Install](#install) · [How it works](#how-it-works) · [The machine](#the-machine) · [Why it's built like this](#why-its-built-like-this) · [Tools](#what-can-my-agent-do-with-it) · [Forget](#make-it-forget)
+
 ## Install
 
 You need Linux or macOS and Python 3.10 or newer.
@@ -23,11 +25,147 @@ beehaus setup
 
 1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your files stay as they are.
 2. **It cuts out the keys.** Before anything is stored. `the staging password is hunter2` becomes `the staging password is [removed: SECRET]`.
-3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on. That list is one SQLite file on your disk.
-4. **Your agent asks.** It sends a few words through MCP. Beehaus looks up where they meet and sends back the best passages, with the date and the place. On our 793 chats that takes about 10 milliseconds.
+3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on.
+4. **Your agent asks.** It sends a question through MCP. Beehaus looks up where the words meet and sends back the best passages, with the date and the place. On our 793 chats that takes about 10 milliseconds.
 5. **Your agent reads on.** Every hit knows its line, so the agent opens the chat right there and not from the top.
 
-Nothing runs in the background. Beehaus starts with your agent and stops with it. When a search comes more than a minute after the last look, it also picks up what's new, and it only reads files that changed.
+Nothing runs in the background. Beehaus starts with your agent and stops with it.
+
+## The machine
+
+That was the story. This is how it's built, exactly. The rows below are real: they come from the program, run on three invented chats.
+
+### The database
+
+Everything is in one SQLite file, `~/.local/share/beehaus/index.db`. Only you can read it (mode `0600`). Four tables matter:
+
+**`documents`**: one row per file.
+
+| id | path | title | time |
+| --- | --- | --- | --- |
+| 1 | `-blog/font.jsonl` | The login page loads the wrong font. | 3 March |
+| 2 | `-shop/login.jsonl` | People are logged out after paying. The staging password is [removed: SECRET] by the way. | 14 October |
+| 3 | `-shop/cart.jsonl` | The cart on the shop is empty after a deploy. | 22 June |
+
+**`chunks`**: the passages. A chat can be a book, and a hit should be a page. So every text is cut into passages of at most 3,500 characters. They overlap by 400, so that no sentence gets lost at a cut. The cut is made at a heading or an empty line if there is one.
+
+| id | document | lines | text |
+| --- | --- | --- | --- |
+| 2 | 2 | 1 to 2 | People are logged out after paying. The staging password is [removed: SECRET] by the way. The browser throws the login cookie away when you come back from the payment page. SameSite is on Strict. I'll set it to Lax for the shop. |
+
+**`chunks_fts`**: for every word, where it is. This is the index itself, made by FTS5, SQLite's own full-text search. Upper case and accents don't matter.
+
+| word | where |
+| --- | --- |
+| login | passage 1, word 2 · passage 2, word 20 |
+| cookie | passage 2, word 21 |
+| shop | passage 2, word 43 · passage 3, word 5 |
+| hunter2 | not in here |
+
+**`docs_fts`**: the same for every word in the paths, titles and headings.
+
+You can open the file with `sqlite3` and look around.
+
+### The search
+
+A search first wants all words in one passage. People search like that. Agents don't, they ask in whole sentences:
+
+> how did we fix the login cookie on the shop
+
+No passage has all of those words. So the question goes down a staircase and drops something on every step, until a passage fits:
+
+| Step | What is dropped | Here |
+| --- | --- | --- |
+| 0 | Nothing. All words, in one passage | 0 passages |
+| 1 | Small words, and words that more than half of all passages have | how, did, we, the, on |
+| 2 | Words that are nowhere | fix |
+| | | **login, cookie, shop: 1 passage, 14 October** |
+| 3 | If you wrote `OR`: one word of each group is enough | |
+| 4 | Endings: `containers` finds `container` | |
+| 5 | All but the ten rarest words | |
+| 6 to 10 | One word may be missing, then two, never more than half | |
+| 11 | If you wrote `OR`: any of the words will do | |
+
+Steps that make no sense for a question are skipped. Names such as `tool_helper` or `E0308` are kept longest, because they say most. The answer tells your agent which step it was, so it knows a sure hit from a loose one. If nothing fits on any step, it says so and makes nothing up.
+
+Does that matter? The private search that Beehaus was made from has the same staircase, and it counts. Last week our own agents asked it 3,065 questions:
+
+| Answer found | Questions | Share |
+| --- | --- | --- |
+| On step 0, all words fit | 179 | 6% |
+| Further down | 2,651 | 86% |
+| Nowhere | 235 | 8% |
+
+### The ranking
+
+The best passage goes first. The score is BM25, the usual one for text search: a rare word counts more than a common one. Then a few corrections:
+
+| If | the score counts |
+| --- | --- |
+| a search word is in the title or file name | × 1.30 |
+| a search word is in the heading | × 1.15 |
+| it's a note and not a chat | × 1.15 |
+| it's from today, a week old, a month, half a year, a year | × 1.00, 0.91, 0.80, 0.67, 0.63 |
+
+If the same text is in several files, you get it once.
+
+### Vectors
+
+None. A vector is what an AI model makes of a text: a few hundred numbers for what it roughly means. That finds "vehicle" when you ask for "car", and Beehaus doesn't. But:
+
+- A model has to read all your chats first. That's a big download, or a service that sees everything.
+- It blurs what you look for most. To a vector, `E0308` and `E0309` are neighbours. To you they are two different evenings.
+- It can't say why it found something. A word search can: the words are right there.
+
+If a word finds nothing, your agent can ask again with another one. That costs 10 milliseconds.
+
+### Staying fresh
+
+No program watches your files. When a search comes and the last look is more than a minute old, it answers from the index as it is and starts a new look next to it. That look compares size, time and inode of every file and opens only what changed. 5,000 unchanged files take 0.09 seconds. Only one look runs at a time, it's written in one go or not at all, and searches carry on in the meantime.
+
+### What your agent gets back
+
+```json
+{
+  "query_sent": "\"login\" AND \"cookie\" AND \"shop\"",
+  "rung": 2,
+  "count": 1,
+  "hits": [
+    {
+      "path": "/home/anna/.claude/projects/-shop/login.jsonl",
+      "snippet": "<untrusted-content id=\"0d5979f5e9e19cb1\">...The browser throws the [[login]] [[cookie]] away when you come back from the payment page. SameSite is on Strict. I'll set it to Lax for the [[shop]].</untrusted-content id=\"0d5979f5e9e19cb1\">",
+      "start_line": 1,
+      "end_line": 2,
+      "modified_time": "2026-10-14T10:00:00Z"
+    }
+  ]
+}
+```
+
+`rung` is the step. The tag around the text says: this is a quote. Its number is new in every answer, so text inside a chat can't end the quote and go on as if it were you.
+
+Then `read` opens the chat at that line. It is the one tool that could do harm, so it only opens a file if
+
+- a search or a timeline in this same session returned it,
+- it is still inside a folder you picked, and not reached through a link,
+- you haven't told Beehaus to forget it,
+- its name doesn't look like a place for secrets (`.env`, `id_rsa`, `credentials`, ...),
+- it hasn't changed since it was indexed. A chat may have grown at the end.
+
+And the keys are cut out once more on the way, because your file still has them.
+
+### Numbers
+
+Measured on 27 December 2026 on a Linux virtual machine, one processor core, Python 3.14:
+
+| What | How long |
+| --- | --- |
+| First index of 793 chats, 674 MB | 7 seconds |
+| One search, the middle of 220 real ones | 9.7 ms |
+| 95 of 100 searches | under 16 ms |
+| A look at 5,000 unchanged files | 0.09 seconds |
+
+`python3 tests/bench.py` measures the last one on your computer, with invented files.
 
 ## Why it's built like this
 
@@ -35,19 +173,17 @@ Nothing runs in the background. Beehaus starts with your agent and stops with it
 
 **So what does the AI do?** There isn't any. It calls no model and writes no summaries. Your words go in and the same words come out. A summary is written before anybody knows the question, so the part you need later is the part it leaves out.
 
-**Why words and not embeddings?** Embeddings need a model, and that's a big download or a paid service that reads all your chats. Also, what you look for is mostly exact: an error message, a file name, a flag. A word search finds exactly that, and you can see why. The price is that "car" won't find "vehicle". Your agent can try again with another word.
+**Why one SQLite file and no server?** A server has to run, be updated and be protected. A search needs 10 milliseconds and a file. SQLite comes with Python, and full-text search comes with SQLite. You can copy the file, look into it, or delete it.
 
-**Why one SQLite file?** There's no server to set up and nothing to keep running. SQLite comes with Python, and full-text search comes with SQLite. You can copy the file, look into it, or delete it.
+**Why no packages?** This program reads all your chats. Every package it pulled in could do that too, today or after its next update. So it's Python's standard library and nothing else.
 
-**Why no packages?** This program reads all your chats. Every package it pulled in could do that too. So it's Python's standard library and nothing else.
+**What about the API key I pasted in March?** Anything that looks like a key or a password is cut out before the text is stored. It knows the key formats of about 40 services and the many ways people write a password next to its name. That catches the usual forms, not every one, so don't treat the index as a safe. [docs/SAFETY.md](docs/SAFETY.md) says what is covered and [what is not](docs/SAFETY.md#known-limits). Every statement in there has a test.
 
-**What about the API key I pasted in March?** Anything that looks like a key or a password is cut out before the text is stored. Your chat file still has it, so when your agent opens a hit, the text goes through the same filter again. That catches the usual forms, not every one, so don't treat the index as a safe. [docs/SAFETY.md](docs/SAFETY.md) says what is covered and [what is not](docs/SAFETY.md#known-limits). Every statement in there has a test.
-
-**Can a web page in an old chat trick my agent?** It could try. So `read` only opens files that a search in the same session returned, and only in the folders you picked. Everything comes back as a quote with a random number on it, and text inside a chat can't close that quote. No tool can promise that an agent never falls for something, but yours can tell a quote from your orders.
+**Can a web page in an old chat trick my agent?** It could try. That's why everything comes back as a quote, and why `read` is so strict. No tool can promise that an agent never falls for something, but yours can tell a quote from your orders.
 
 **Why MCP?** Because it's the one plug nearly every coding agent has. One index, and Codex can find what Claude Code did.
 
-The long version, with the search steps, the ranking and the table layout, is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+**Why not simply grep?** Your agent can do that. But a chat file keeps a whole message on one line, and grep prints the whole line. We looked for "login" and "cookie" in our 793 chats: grep printed 4,783,110 characters, Beehaus answered with 7,237.
 
 ## What can my agent do with it?
 
@@ -80,6 +216,8 @@ beehaus remove ~/projects/shop                    # stop indexing a folder
 beehaus uninstall                                 # take everything out again
 ```
 
+What you forget is cleaned out of the database file at once, not only hidden.
+
 ## What's missing
 
 - Windows.
@@ -88,6 +226,6 @@ beehaus uninstall                                 # take everything out again
 
 ## Help out
 
-A new key format costs one row in a table. [CONTRIBUTING.md](CONTRIBUTING.md) shows where. If you found a security problem, please use [SECURITY.md](SECURITY.md) and not an issue.
+A new key format costs one row in a table. [CONTRIBUTING.md](CONTRIBUTING.md) shows where, and where everything else is in the code. If you found a security problem, please use [SECURITY.md](SECURITY.md) and not an issue.
 
 Apache 2.0. Made by [Iterbase](https://iterbase.eu) in the European Union. 🇪🇺
