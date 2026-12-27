@@ -2,14 +2,6 @@
 
 The [README](../README.md) has the short version. This is the long one: what happens to a chat on its way in, what happens to a question on its way out, and why it was built like that and not some other way.
 
-```mermaid
-flowchart LR
-    files["Chats and notes<br>on your disk"] --> words["Take out<br>the words"] --> keys["Cut out<br>the keys"] --> index[("index.db")]
-    agent(["Your agent"]) -- "a few words" --> search --> index
-    index -- "passages, dates, lines" --> quote["Mark as<br>a quote"] --> agent
-    agent -- "open this hit" --> read --> again["Cut out the<br>keys again"] --> quote
-```
-
 ## On the way in
 
 ### 1. Take out the words
