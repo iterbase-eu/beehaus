@@ -97,6 +97,26 @@ class McpAndRefreshTest(unittest.TestCase):
         )
         self.assertTrue(bad_num["result"]["isError"])
 
+    def test_search_tool_description_and_instruction_length_limits(self):
+        expected_prefix = (
+            "Search this user's past chats with coding agents and their notes, on this computer. "
+            "Use it before you say you do not know something about their projects, before you ask them "
+            "for a fact or a decision, and before you solve a problem that may be solved already."
+        )
+        search_tool = next(t for t in mcp_server.TOOLS if t["name"] == "search")
+        self.assertTrue(search_tool["description"].startswith(expected_prefix))
+        for tool in mcp_server.TOOLS:
+            self.assertLess(
+                len(tool["description"]),
+                1024,
+                f"tool description too long for {tool['name']}: {len(tool['description'])}",
+            )
+        self.assertLess(
+            len(mcp_server.SERVER_INSTRUCTIONS),
+            2048,
+            f"SERVER_INSTRUCTIONS too long: {len(mcp_server.SERVER_INSTRUCTIONS)}",
+        )
+
     def test_search_read_timeline_status_and_config_removal_over_stdio(self):
         writer.reindex(self.db_dir, self.cfg)
         server = mcp_server.BeehausMcpServer(cfg_dir=self.cfg_dir, db_dir=self.db_dir)

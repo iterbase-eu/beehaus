@@ -51,7 +51,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "search",
         "description": (
-            "Full-text search across indexed project documents and AI agent chats. "
+            "Search this user's past chats with coding agents and their notes, on this computer. "
+            "Use it before you say you do not know something about their projects, before you ask them "
+            "for a fact or a decision, and before you solve a problem that may be solved already. "
             "Returns ranked snippets with path, title, heading, start_line, end_line, modified_time, and kind. "
             "Only returned paths become readable with read in this server process. "
             f"{_PATH_UNTRUSTED_NOTE} {_TAG_ID_NOTE}"

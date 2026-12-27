@@ -816,6 +816,40 @@ class SafetyClaimsTest(unittest.TestCase):
         self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", msg)
         self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", msg)
 
+    def test_claim_26_agent_note_preserves_bytes_symlinks_mode_and_respects_edits_and_override(self):
+        """Prove safety doc statement for byte-preserving CLAUDE.md and AGENTS.md edits."""
+        self._assert_in_safety_doc(
+            "When adding or removing the Beehaus note in `CLAUDE.md` or `AGENTS.md`, Beehaus keeps "
+            "symlinks, file permissions, exact line endings, byte order marks, and all other bytes intact, "
+            "leaves the file untouched if the note was changed or shadowed by `AGENTS.override.md`, "
+            "and removes only the note block it added."
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real_file = base / "real_claude.md"
+            original = b"\xef\xbb\xbf# Orders \xff\r\nKeep lines short.\r\n"
+            real_file.write_bytes(original)
+            os.chmod(real_file, 0o640)
+            link_file = base / "CLAUDE.md"
+            link_file.symlink_to(real_file)
+
+            receipt = register.install_agent_note("claude", note_path=link_file)
+            self.assertTrue(receipt["ok"])
+            self.assertTrue(link_file.is_symlink())
+            self.assertEqual(stat.S_IMODE(real_file.stat().st_mode), 0o640)
+            ures = register.uninstall_agent_note(receipt, note_path=link_file)
+            self.assertTrue(ures["ok"])
+            self.assertTrue(link_file.is_symlink())
+            self.assertEqual(real_file.read_bytes(), original)
+
+            # Codex override shadows AGENTS.md
+            codex_dir = base / "codex"
+            codex_dir.mkdir()
+            (codex_dir / "AGENTS.override.md").write_bytes(b"# Override\n")
+            sres = register.install_agent_note("codex", note_path=codex_dir / "AGENTS.md")
+            self.assertFalse(sres["ok"])
+            self.assertFalse((codex_dir / "AGENTS.md").exists())
+
     def test_safety_doc_states_known_limits_plainly(self):
         self._assert_in_safety_doc("## Known limits")
         self._assert_in_safety_doc("Key removal catches known patterns, not every secret, and is not a guarantee.")

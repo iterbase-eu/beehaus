@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from beehaus import cli, mcp_server
+from beehaus import cli, mcp_server, register
 
 REFERENCE_TEXT = (REPO_ROOT / "docs" / "REFERENCE.md").read_text(encoding="utf-8")
 
@@ -59,6 +60,14 @@ class ReferenceDocCoverageTest(unittest.TestCase):
                     REFERENCE_TEXT,
                     f"MCP tool argument {name}.{arg_name} missing from docs/REFERENCE.md",
                 )
+
+    def test_connect_another_agent_note_matches_agent_note(self) -> None:
+        section_start = REFERENCE_TEXT.index("## Connect another MCP agent")
+        section = REFERENCE_TEXT[section_start:]
+        match = re.search(r"```markdown\n(.*?)\n```", section, re.DOTALL)
+        self.assertIsNotNone(match, "missing markdown note block in docs/REFERENCE.md")
+        assert match is not None
+        self.assertEqual(match.group(1), register.AGENT_NOTE)
 
 
 if __name__ == "__main__":

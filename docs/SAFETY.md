@@ -43,6 +43,7 @@ Every safety statement below is checked by a test in `tests/test_safety_claims.p
 - Forgotten text is removed from `index.db` immediately with `PRAGMA secure_delete = ON`, retrying `PRAGMA wal_checkpoint(TRUNCATE)` for up to 5 seconds (warning that old text may remain on disk until the next refresh), deleting stale `index.next.*` files under the write lock, and rebuilding and vacuuming the index file immediately for `forget` and `remove` rather than for ordinary deleted or edited files.
 - During `beehaus uninstall`, Beehaus takes the index write lock first, deletes only known Beehaus files by name after checking `.beehaus-marker`, and removes a Beehaus folder only when it is empty (leaving and reporting any other files).
 - When installing or removing the recall hook, Beehaus keeps symlinks, other hooks, exact line endings, and all other bytes of `.claude/settings.json` intact.
+- When adding or removing the Beehaus note in `CLAUDE.md` or `AGENTS.md`, Beehaus keeps symlinks, file permissions, exact line endings, byte order marks, and all other bytes intact, leaves the file untouched if the note was changed or shadowed by `AGENTS.override.md`, and removes only the note block it added.
 
 ## Process, parser, and agent safety
 

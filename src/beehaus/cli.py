@@ -38,14 +38,18 @@ from .mcp_server import run_stdio_server
 from .policy import forget_path, forget_path_detailed, unforget_path
 from .recall import run_recall
 from .register import (
+    AGENT_NOTE,
     BeehausCommandError,
     SettingsFileError,
+    agent_note_path,
     check_install_command,
     detect_agent_binaries,
+    install_agent_note,
     install_recall_hook,
     mcp_json_snippet,
     register_agent,
     resolve_beehaus_command,
+    uninstall_agent_note,
     uninstall_recall_hook,
     unregister_agent,
 )
@@ -225,6 +229,50 @@ def _short_path(path: str | Path) -> str:
     return escape_terminal_text(text)
 
 
+def _print_indented_note() -> None:
+    """Print AGENT_NOTE indented by two spaces."""
+    for line in AGENT_NOTE.splitlines():
+        print(f"  {line}" if line else "")
+
+
+def _note_skip_sentence(reason: str, target_display: str, paste_display: str) -> str:
+    """Return one plain sentence explaining why the note file was left untouched and where to paste it."""
+    if reason == "shadowed-by-override":
+        return (
+            f"Left {target_display} untouched because {paste_display} exists and Codex reads that file instead; "
+            f"paste this note into {paste_display}:"
+        )
+    if reason == "user-modified":
+        return (
+            f"Left {target_display} untouched because its Beehaus note was changed; "
+            f"update {paste_display} by hand with this note if you want:"
+        )
+    if reason == "multiple-blocks":
+        return (
+            f"Left {target_display} untouched because it has more than one Beehaus note block; "
+            f"keep one copy of this note in {paste_display}:"
+        )
+    if reason == "broken-markers":
+        return (
+            f"Left {target_display} untouched because its Beehaus note markers are incomplete; "
+            f"fix it by hand with this note in {paste_display}:"
+        )
+    if reason == "is-directory":
+        return (
+            f"Could not write the note because {target_display} is a folder; "
+            "paste this note into your agent instructions file:"
+        )
+    if reason == "changed-in-between":
+        return (
+            f"Left {target_display} untouched because it changed while Beehaus was reading it; "
+            f"paste this note into {paste_display}:"
+        )
+    return (
+        f"Could not write the note to {target_display}; "
+        f"paste this note into {paste_display}:"
+    )
+
+
 def _ask_chat_sources(discovered: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Ask about every agent that has chats here. The others are only named."""
     found = [item for item in discovered if item["file_count"]]
@@ -335,6 +383,14 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         k: (dict(v) if isinstance(v, dict) else v)
         for k, v in cfg.get("registered", {}).items()
     }
+    raw_notes = registered.get("agent_notes")
+    agent_notes: dict[str, dict[str, Any]] = (
+        {k: dict(v) for k, v in raw_notes.items() if isinstance(v, dict)}
+        if isinstance(raw_notes, dict)
+        else {}
+    )
+
+    want_note = not bool(args.no_note)
 
     # MCP registration (consent required)
     agents_to_register: list[str] = []
@@ -345,16 +401,29 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                 if agent not in ("claude", "codex"):
                     print(f"Unsupported agent in --register: {agent}", file=sys.stderr)
                     return 2
-                agents_to_register.append(agent)
+                if agent not in agents_to_register:
+                    agents_to_register.append(agent)
     elif interactive:
         detected = detect_agent_binaries()
-        print()
-        for agent in ("claude", "codex"):
-            if agent in detected and _prompt_yes_no(
-                f"Connect {_AGENT_NAMES[agent]}, so that it can search your old chats?",
-                default=None,
-            ):
-                agents_to_register.append(agent)
+        detected_agents = [agent for agent in ("claude", "codex") if agent in detected]
+        if detected_agents:
+            print()
+            if want_note:
+                print("Whoever you connect also gets this note:")
+                print()
+                _print_indented_note()
+                print()
+            for agent in detected_agents:
+                if want_note:
+                    note_short = _short_path(agent_note_path(agent))
+                    question = (
+                        f"Connect {_AGENT_NAMES[agent]}, so that it can search your old chats? "
+                        f"The note goes into {note_short}."
+                    )
+                else:
+                    question = f"Connect {_AGENT_NAMES[agent]}, so that it can search your old chats?"
+                if _prompt_yes_no(question, default=None):
+                    agents_to_register.append(agent)
 
     # Optional Claude Code prompt recall hook (off by default)
     want_recall = bool(args.enable_recall)
@@ -382,9 +451,44 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         if res.get("ok"):
             registered[agent] = {"command": res["command"]}
             print(f"{_AGENT_NAMES[agent]} is connected.")
+            if want_note:
+                note_res = install_agent_note(agent)
+                if note_res.get("ok"):
+                    if note_res.get("already_present"):
+                        if agent not in agent_notes:
+                            agent_notes[agent] = {
+                                "installed": True,
+                                "agent": agent,
+                                "path": note_res["path"],
+                                "created_file": False,
+                            }
+                    else:
+                        agent_notes[agent] = {
+                            "installed": True,
+                            "agent": agent,
+                            "path": note_res["path"],
+                            "created_file": bool(note_res.get("created_file")),
+                            "prefix_eols": note_res.get("prefix_eols"),
+                            "added_trailing_eol": note_res.get("added_trailing_eol"),
+                            "eol": note_res.get("eol"),
+                        }
+                    note_short = _short_path(note_res["path"])
+                    if note_res.get("status") == "unchanged":
+                        print(f"The note is already in {note_short}.")
+                    else:
+                        print(f"The note is in {note_short}.")
+                else:
+                    target_display = _short_path(note_res["path"])
+                    paste_display = _short_path(note_res.get("paste_path") or note_res["path"])
+                    print(_note_skip_sentence(str(note_res.get("reason") or ""), target_display, paste_display))
+                    print()
+                    _print_indented_note()
         else:
             err_text = res.get("error") or res.get("stderr")
             print(f"Could not connect {_AGENT_NAMES[agent]}: {err_text}", file=sys.stderr)
+
+    if agent_notes:
+        registered["agent_notes"] = agent_notes
 
     if not agents_to_register:
         if beehaus_cmd is not None:
@@ -787,6 +891,13 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     for agent in ("claude", "codex"):
         if registered.get(agent):
             plan.append(f"Unregister MCP server from {agent}")
+    raw_notes = registered.get("agent_notes")
+    agent_notes = raw_notes if isinstance(raw_notes, dict) else {}
+    for agent in ("claude", "codex"):
+        note_receipt = agent_notes.get(agent)
+        if isinstance(note_receipt, dict) and note_receipt.get("path"):
+            note_p = _short_path(str(note_receipt["path"]))
+            plan.append(f"Remove Beehaus note from {note_p}")
     if registered.get("recall_hook"):
         hook_p = escape_terminal_text(str(registered["recall_hook"].get("path")))
         plan.append(f"Remove recall hook entry from {hook_p}")
@@ -851,6 +962,21 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
                     msg = f"Could not unregister {agent} ({detail}). Run manually: {manual_cmd}"
                     failures.append(msg)
                     print(msg, file=sys.stderr)
+        for agent in ("claude", "codex"):
+            note_receipt = agent_notes.get(agent)
+            if isinstance(note_receipt, dict) and note_receipt.get("path"):
+                nres = uninstall_agent_note(note_receipt)
+                note_display = _short_path(str(nres.get("path") or note_receipt["path"]))
+                if not nres.get("ok"):
+                    detail = nres.get("error") or nres.get("reason") or "unknown error"
+                    msg = (
+                        f"Could not remove the Beehaus note from {note_display} ({detail}). "
+                        f"Remove the Beehaus block from {note_display} by hand."
+                    )
+                    failures.append(msg)
+                    print(msg, file=sys.stderr)
+                elif nres.get("kept_modified"):
+                    print(f"Left the Beehaus note in {note_display} because it was changed.")
         if registered.get("recall_hook"):
             hres = uninstall_recall_hook(registered["recall_hook"])
             if not hres.get("ok"):
@@ -894,11 +1020,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"beehaus {__version__}")
     sub = parser.add_subparsers(dest="command")
 
-    p_setup = sub.add_parser("setup", help="Configure chat sources, project folders, and optional agent hooks.")
+    p_setup = sub.add_parser("setup", help="Configure chat sources, project folders, agent connections, and notes.")
     p_setup.add_argument("--yes", action="store_true", help="Run non-interactively using discovered chats.")
     p_setup.add_argument("--no-chats", action="store_true", help="Do not include discovered AI agent chats.")
     p_setup.add_argument("--add-folder", action="append", default=[], help="Add a project folder (repeatable).")
-    p_setup.add_argument("--register", help="Comma-separated agents to register (claude,codex).")
+    p_setup.add_argument("--register", help="Comma-separated agents to connect and add the note for (claude,codex).")
+    p_setup.add_argument("--no-note", action="store_true", help="Connect agents without adding the note to their standing orders.")
     p_setup.add_argument("--enable-recall", action="store_true", help="Install Claude Code UserPromptSubmit recall hook.")
     p_setup.add_argument("--no-index", action="store_true", help="Write config without building the initial index.")
     p_setup.set_defaults(func=_cmd_setup)
@@ -953,7 +1080,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_recall = sub.add_parser("recall", help="Claude Code UserPromptSubmit hook handler.")
     p_recall.set_defaults(func=_cmd_recall)
 
-    p_uninstall = sub.add_parser("uninstall", help="Remove Beehaus config, index, and registered entries.")
+    p_uninstall = sub.add_parser("uninstall", help="Remove Beehaus config, index, agent notes, and registered entries.")
     p_uninstall.add_argument("--yes", action="store_true", help="Skip confirmation prompt.")
     p_uninstall.set_defaults(func=_cmd_uninstall)
 

@@ -25,13 +25,21 @@ beehaus setup
 
 <p align="center"><img src="docs/house.webp" alt="A house in the night, cut open. A bee flies through its rooms: old chats in the attic, scissors that cut a password out, a honeycomb where every word has a cell, a window where your agent asks and gets a slip of paper, and a bed."></p>
 
-1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your files stay as they are.
+1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your chats stay as they are.
 2. **It cuts out the keys.** Before anything is stored. `the staging password is hunter2` becomes `the staging password is [removed: SECRET]`.
 3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on.
 4. **Your agent asks.** It sends a question through MCP. Beehaus looks up where the words meet and sends back the best passages, with the date and the place. On our 793 chats that takes about 10 milliseconds.
 5. **Your agent reads on.** Every hit knows its line, so the agent opens the chat right there and not from the top.
 
 Nothing runs in the background. Beehaus starts with your agent and stops with it.
+
+### How does my agent know?
+
+MCP gives your agent the search and tells it what it's for. That alone isn't enough, because agents tend to forget their tools in a long chat. So when you connect Claude Code or Codex, `setup` also puts a short note where the agent keeps its standing orders: `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`. The note says: look in the old chats before you say you don't know, before you ask, and before you solve something twice.
+
+`setup` shows you the note first, and `beehaus uninstall` takes it out again. If you don't want it: `beehaus setup --no-note`.
+
+Claude Code can get hints as well: with every longer question, up to three old chats that may fit. `setup` asks you about that. For any other agent, the note to paste is in [docs/REFERENCE.md](docs/REFERENCE.md#connect-another-mcp-agent).
 
 ## The machine
 
@@ -216,7 +224,7 @@ In the terminal it's `beehaus search "login problem"`. All commands are in [docs
 | Gemini CLI | `~/.gemini/tmp/*/chats` |
 | Folders you pick | `.md` `.txt` `.rst` `.yaml` `.yml` `.json` `.toml` `.sh` |
 
-It only reads them. It never changes your files. Source code isn't indexed, your agent can already read that.
+It only reads them and never changes those files. Source code isn't indexed, your agent can already read that.
 
 ## Make it forget
 

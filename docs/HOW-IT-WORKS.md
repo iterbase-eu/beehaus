@@ -19,7 +19,7 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 ## The rest
 
 - `config.py`: settings, folders and their rights.
-- `register.py`: connects Claude Code and Codex, and undoes it.
+- `register.py`: connects Claude Code and Codex, writes and removes the note in their standing orders and the recall hook, and undoes it.
 - `recall.py`: the optional hints for Claude Code, at most three, in at most two seconds.
 - `bin/beehaus`: starts Python so that nothing from the current folder can slip into it.
 
