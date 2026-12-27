@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "beehaus"
+version = "1.0.0"
+description = "Lets your coding agent search your old chats. Runs only on your computer, with no network code."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "Beehaus", email = "hello@beehaus.dev" },
+]
+requires-python = ">=3.10"
+dependencies = []
+keywords = [
+    "mcp",
+    "cli",
+    "search",
+    "fts5",
+    "sqlite",
+    "ai",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "local-first",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
+    "Topic :: Text Processing :: Indexing",
+]
+
+[project.urls]
+Homepage = "https://beehaus.dev"
+Repository = "https://github.com/iterbase-eu/beehaus"
+Issues = "https://github.com/iterbase-eu/beehaus/issues"
+Changelog = "https://github.com/iterbase-eu/beehaus/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+script-files = ["bin/beehaus"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

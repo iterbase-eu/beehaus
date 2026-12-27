@@ -1,0 +1,187 @@
+# Reference
+
+Complete reference for Beehaus CLI commands, MCP tools, file locations, and manual agent setup.
+
+## Commands
+
+Run `beehaus --help` or `beehaus <command> --help` for built-in usage text.
+
+### `beehaus setup`
+
+Configure AI agent chat sources, project folders, and optional agent registrations while keeping existing folders, deny lists, and registration records.
+
+- `--yes`: Run non-interactively using discovered chat folders.
+- `--no-chats`: Do not include discovered AI agent chats.
+- `--add-folder PATH`: Add a project folder to index (repeatable).
+- `--register AGENTS`: Comma-separated list of agents to register automatically (`claude`, `codex`).
+- `--enable-recall`: Install the optional Claude Code `UserPromptSubmit` recall hook in `~/.claude/settings.json`.
+- `--no-index`: Write `config.json` without building the initial index.
+
+### `beehaus add`
+
+Validate and add a project folder to `config.json`, then refresh the index.
+
+- `folder` (required): Folder path to add.
+
+### `beehaus remove`
+
+Remove a configured project folder from `config.json`, then rebuild and vacuum the index immediately.
+
+- `folder` (required): Folder path to remove.
+
+### `beehaus serve`
+
+Run the MCP server over stdio (JSON-RPC 2.0, one message per line). Takes no options.
+
+Supported JSON-RPC methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
+
+### `beehaus refresh`
+
+Update the local search index immediately and retry remembered skipped files.
+
+- `--quiet`: Suppress stdout output.
+
+### `beehaus search`
+
+Search indexed chats and project folders from the terminal.
+
+- `query` (required): Search terms.
+- `--limit N`: Maximum hits to return (default `10`).
+- `--folder PATH`: Narrow search to an absolute folder path.
+- `--ext EXT`: Filter by file extension (for example `md`, `yaml`, `txt`).
+- `--since DURATION`: Lookback duration (for example `24h`, `7d`).
+- `--chats MODE`: Whether agent chats participate: `include` (default), `exclude`, or `only`.
+- `--syntax MODE`: Query syntax: `plain` (default, with 11-rung relaxation ladder) or `boolean` (`AND`, `OR`, `NOT`, parentheses, quoted phrases, `prefix*`).
+- `--ranking MODE`: Ranking mode: `hybrid` (default), `bm25`, or `recent`.
+- `--json`: Print raw JSON output.
+
+### `beehaus read`
+
+Read a line window from an indexed file through the file, policy, hash, and secret-removal guards.
+
+- `path` (required): Absolute path of the indexed file.
+- `--offset N`: 1-based first line number (default `1`).
+- `--limit-lines N`: Maximum lines to return (default `200`, max `2000`).
+- `--json`: Print raw JSON output.
+
+### `beehaus status`
+
+Show indexed file and chunk counts by kind, skipped files (up to 20 items plus remaining count), last refresh time, configured folders, and warnings.
+
+- `--json`: Print raw JSON output.
+
+### `beehaus forget`
+
+Exclude a path from search and `read` immediately, and purge its text from `index.db`.
+
+- `path` (required): File or folder path to forget.
+
+### `beehaus unforget`
+
+Remove a path from `forgotten.json` so it can be indexed again on the next refresh.
+
+- `path` (required): File or folder path to unforget.
+
+### `beehaus recall`
+
+Claude Code `UserPromptSubmit` hook handler. Reads one JSON hook event from stdin and prints up to three leads within a 2-second deadline. Takes no options.
+
+### `beehaus uninstall`
+
+Show what will be removed, unregister recorded agent entries and the recall hook, and delete known Beehaus files and empty Beehaus folders.
+
+- `--yes`: Skip the confirmation prompt.
+
+## MCP tools
+
+The MCP server (`beehaus serve`) exposes four read-only tools. Text returned from files, chats, and skipped filenames is wrapped in `<untrusted-content id="...">...</untrusted-content id="...">` tags with one random id per answer.
+
+### `search`
+
+Full-text search across indexed project documents and AI agent chats. Every returned `path` is granted for `read` in the same server process.
+
+| Argument | Type | Required | Constraints / Default | Description |
+| --- | --- | --- | --- | --- |
+| `query` | string | yes | 1 to 500 chars | Search terms. |
+| `limit` | integer | no | 1 to 50, default `10` | Maximum hits to return. |
+| `folder` | string | no | 1 to 512 chars | Absolute folder path filter. |
+| `ext` | string | no | 1 to 16 chars | File extension filter (for example `md`, `yaml`, `txt`). |
+| `since` | string | no | 1 to 16 chars | Lookback duration (for example `24h`, `7d`). |
+| `chats` | string | no | `include`, `exclude`, `only` (default `include`) | Whether agent chats participate. |
+| `syntax` | string | no | `plain`, `boolean` (default `plain`) | Query syntax. |
+| `ranking` | string | no | `hybrid`, `bm25`, `recent` (default `hybrid`) | Result ranking mode. |
+
+Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, and `kind`). If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
+
+### `read`
+
+Read a line window from a path returned by `search` or `timeline` in the same server process. Secrets are removed before returning.
+
+| Argument | Type | Required | Constraints / Default | Description |
+| --- | --- | --- | --- | --- |
+| `path` | string | yes | 1 to 4096 chars | Absolute path previously returned by `search` or `timeline` in this session. |
+| `offset` | integer | no | 1 to 10000000, default `1` | 1-based first line number. |
+| `limit_lines` | integer | no | 1 to 2000, default `200` | Maximum lines to return. |
+
+Returns `path`, `kind`, `offset`, `limit_lines`, `returned_lines`, `total_lines`, `has_more`, `content`, `content_kind`, and `line_basis` (plus `appended: true` when a chat transcript grew after indexing). Refusals return an MCP tool error with a short code such as `NOT_GRANTED`, `PATH_TRAVERSAL`, `DENIED_NAME`, `OUTSIDE_ROOTS`, `SYMLINK_REJECTED`, `FORGOTTEN`, `CONTENT_CHANGED`, `FILE_CHANGED`, `FILE_TOO_LARGE`, `BINARY_FILE`, `READ_TIMEOUT`, `NOT_FOUND`, `NOT_A_FILE`, `NOT_INDEXED`, `NO_INDEX`, `POLICY_DENIED`, `INVALID_PATH`, `NOT_ABSOLUTE`, or `UNREADABLE`.
+
+### `timeline`
+
+List indexed documents and chats chronologically around a file, around a timestamp, or over a recent window. Returned paths become readable via `read` in the same server process.
+
+| Argument | Type | Required | Constraints / Default | Description |
+| --- | --- | --- | --- | --- |
+| `around_path` | string | no | 1 to 4096 chars | Anchor file path; returns items modified within `+/-window` around it. |
+| `around_time` | string | no | 1 to 64 chars | ISO-8601 timestamp anchor (for example `2026-05-01T12:00:00Z`). |
+| `window` | string | no | 1 to 16 chars, default `2h` | Radius around `around_path` or `around_time` (for example `30m`, `2h`). |
+| `since` | string | no | 1 to 16 chars, default `24h` | Lookback window when neither `around_path` nor `around_time` is set. |
+| `folder` | string | no | 1 to 512 chars | Optional absolute folder path filter. |
+| `chats` | string | no | `include`, `exclude`, `only` (default `include`) | Whether agent chats participate. |
+| `limit` | integer | no | 1 to 50, default `20` | Maximum items to return. |
+
+Returns `count`, `center_mtime`, `window_seconds`, `refreshing`, and `items` (each with `path`, `title`, `modified_time`, `mtime`, `delta_seconds`, and `kind`).
+
+### `status`
+
+Show index counts, skipped files, last refresh time, configured folders, and warnings. Takes no arguments.
+
+Returns `configured`, `indexed`, `files`, `chunks`, `skipped_files`, `skipped_items` (up to 20 entries with `name` wrapped as untrusted text and `reason`), `skipped_more`, `files_by_kind`, `chunks_by_kind`, `last_refresh`, `folders`, `refreshing`, and any `warnings` or `files_done`.
+
+## Where files are stored
+
+Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
+
+- **Config folder** (`$XDG_CONFIG_HOME/beehaus`, default `~/.config/beehaus`, mode `0700`):
+  - `config.json` (mode `0600`): configured sources, deny lists, allowed extensions, secret-name rules, and agent registration receipts.
+  - `.beehaus-marker` (mode `0600`): ownership marker checked before adopting or removing the folder.
+- **Data folder** (`$XDG_DATA_HOME/beehaus`, default `~/.local/share/beehaus`, mode `0700`):
+  - `index.db` (mode `0600`, plus SQLite WAL/SHM files): SQLite FTS5 index.
+  - `forgotten.json` (mode `0600`) and `forgotten.lock`: forgotten paths list and its lock.
+  - `writer.lock`: exclusive lock used during index writes and uninstall.
+  - `refresh.progress.json`, `refresh.spawn.lock`, `refresh.spawn.json`, `refresh.error.json`, `refresh.stderr.log`: background refresh state and last error.
+  - `recall_state/` (mode `0700`): per-session `*.state` files (mode `0600`, pruned after 7 days).
+  - `.beehaus-marker` (mode `0600`): ownership marker.
+- **Agent chat sources (read-only)**:
+  - Claude Code: `~/.claude/projects` (`.jsonl`)
+  - Codex: `~/.codex/sessions` and `~/.codex/archived_sessions` (`.jsonl`)
+  - Antigravity: `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`
+  - Gemini CLI: `~/.gemini/tmp/*/chats/session-*.json`
+- **Optional Claude Code recall hook**:
+  - `~/.claude/settings.json` (modified only if you enable recall during setup, keeping all other bytes and hooks intact).
+
+## Connect another MCP agent
+
+`beehaus setup` knows how to register Claude Code and Codex automatically. For any other MCP client (such as Cursor, Windsurf, Zed, or a custom client), install Beehaus permanently first (`uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`, never from an ephemeral cache path), find its absolute path with `which beehaus`, and add a stdio server entry:
+
+```json
+{
+  "mcpServers": {
+    "beehaus": {
+      "command": "/absolute/path/to/beehaus",
+      "args": ["serve"]
+    }
+  }
+}
+```
+
+When you run `beehaus setup` without `--register`, it prints this snippet with your installed `beehaus` path already filled in. The server speaks JSON-RPC 2.0 over stdio, one message per line, and requires no environment variables or network access.

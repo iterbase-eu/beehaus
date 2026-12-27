@@ -1,0 +1,68 @@
+# Safety
+
+Every safety statement below is checked by a test in `tests/test_safety_claims.py`.
+
+## Local storage and permissions
+
+- Beehaus never opens a network socket or imports network libraries (`socket`, `ssl`, `http`, `urllib.request`, `ftplib`, `smtplib`, `xmlrpc`, `telnetlib`, or `asyncio`).
+- Beehaus indexes selected chats and chosen project folders into a local SQLite FTS5 database at `$XDG_DATA_HOME/beehaus/index.db` (default `~/.local/share/beehaus/index.db`), with file mode `0600` and folder mode `0700` from the first moment.
+- Beehaus stores settings in `$XDG_CONFIG_HOME/beehaus/config.json` (default `~/.config/beehaus/config.json`), with file mode `0600` and folder mode `0700`.
+- Beehaus keeps per-session recall state under its data folder with file mode `0600`, creates `recall_state` with folder mode `0700`, and prunes state older than 7 days.
+- Beehaus never adopts an existing non-empty folder without a valid `.beehaus-marker` file.
+
+## What is indexed and what is refused
+
+- Source code files (such as `.py`, `.js`, `.ts`, `.go`, `.rs`, `.c`, and `.java`) are not indexed.
+- Beehaus never indexes `/`, the home folder itself or any folder containing the home folder, any folder containing or inside the Beehaus data or config folders, or private folders (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.password-store`) and any folder below them.
+- Beehaus stores each chosen folder's real on-disk path when added and compares folders by filesystem identity (`os.path.samefile`, up the chain of parents).
+- If a saved root or one of its parents later becomes a symbolic link, Beehaus treats that source as closed without walking or reading it, removes nothing from other sources, and reports it in `status`.
+- Beehaus never follows symbolic links inside a configured folder on index or `read`, and indexes each file from one `O_NOFOLLOW` file descriptor with no second open by name.
+
+## Key and secret removal
+
+- Beehaus removes secrets matching known patterns before text enters the index, before chat titles are cut, and on every `read` answer. This is best-effort pattern matching, not a guarantee.
+- Provider keys and tokens of any length are removed (including Anthropic, OpenAI, OpenRouter, GitHub including `ghs_` tokens, GitLab including `glptt-` tokens, Slack, Stripe, AWS, Google including `AQ.` keys, SendGrid, DigitalOcean, Groq, Linear, Notion, Supabase, Vercel, Cloudflare, Tailscale, Doppler, Shopify, Square, Mailgun, Sentry, Grafana, Databricks, Atlassian, Figma, Fly, Replicate, xAI, Perplexity, Age, npm, PyPI, Hugging Face, Telegram, Docker, Resend, NVIDIA, and JWTs; exact lengths stay only where the format has one, such as AWS and Google `AIza`).
+- Private key blocks (including cut-off blocks inside `> ` quotes), credentials and token-only logins in URLs, `Authorization` headers (known schemes, plus unknown schemes with a 16+ character token containing a digit or mixed letters), Cookie headers, SQL `PASSWORD` and `IDENTIFIED BY` clauses, and CLI password flags (`mysql`, `sshpass`, `curl`, `docker login`, `podman login`, `redis-cli`, `mongosh`, `ldapsearch`, `az login`, and `--password`) are removed.
+- Setter calls, quoted key-value call pairs, and named secrets or passwords are removed across assignments, arrows (`->`, `→`), next-line values after standalone `Name:` lines, Kubernetes env pairs, YAML (including anchors and tags), nested JSON at any escape depth, XML, Markdown tables (with every cell also scanned by all rules), CSV, Dockerfiles, `.netrc`, `.pgpass`, and password words in English, Portuguese, Spanish, French, German, and Italian.
+- Each line has its own work limit: if a line reaches it, the unchecked rest of that line becomes `[removed: TOO_COMPLEX]` and the next line starts fresh, so unchecked text is never returned.
+- Line numbers never change during key removal.
+- Standalone git hashes, standalone UUIDs, compact JSON literals, prose sentences, code calls, indexes, chains, multi-name assignments, code variable names, type hints, type unions, CSS custom properties, self-repeating names, counting names, templates, relative plain-word command paths, and placeholders stay intact.
+
+## Read guards and untrusted content
+
+- Beehaus never serves a file through MCP `read` unless `search` or `timeline` returned that path in the same server process.
+- Beehaus never allows `..` path traversal and never reads denylisted secret filenames (`.env`, `id_*`, `*.key`, `*.pem`, `.ssh`, `credentials*`, `authorized_keys`, `auth.json`, `*secrets*`), forgotten paths, modified files, or files outside currently configured folders.
+- File and chat text returned by MCP tools (and skipped filenames in `status`), plus both the title and path in `recall` leads, are wrapped in `<untrusted-content id="...">...</untrusted-content id="...">` tags with one fresh random id per answer.
+- Search snippets are cleaned before `[[` and `]]` highlights are added, embedded wrapper tags and look-alikes (extra spaces, letter case, attributes, and full-width signs) are neutralised, and tool descriptions note that `path` comes from the file system and is not trusted.
+- Beehaus never prints raw control or text-direction characters from paths, titles, headings, or snippets to the terminal: CLI output escapes them while keeping accented letters, and `beehaus read` on a terminal keeps line ends and tabs.
+
+## Forgetting and removal
+
+- Beehaus locks reads and writes of `forgotten.json`, stores each forgotten path in the spelling the index uses (matching by NFC-lowercased path and filesystem identity), and loads the forgotten list after taking the index write lock (re-checking it before committing so a refresh never brings forgotten text back).
+- If `forgotten.json` is damaged, every content command and MCP tool stops with an error instead of treating the list as empty.
+- Forgotten text is removed from `index.db` immediately with `PRAGMA secure_delete = ON`, retrying `PRAGMA wal_checkpoint(TRUNCATE)` for up to 5 seconds (warning that old text may remain on disk until the next refresh), deleting stale `index.next.*` files under the write lock, and rebuilding and vacuuming the index file immediately for `forget` and `remove` rather than for ordinary deleted or edited files.
+- During `beehaus uninstall`, Beehaus takes the index write lock first, deletes only known Beehaus files by name after checking `.beehaus-marker`, and removes a Beehaus folder only when it is empty (leaving and reporting any other files).
+- When installing or removing the recall hook, Beehaus keeps symlinks, other hooks, exact line endings, and all other bytes of `.claude/settings.json` intact.
+
+## Process, parser, and agent safety
+
+- Beehaus never trusts the current working directory or `PYTHONPATH`: the installed `beehaus` command starts Python in isolated mode (`-I`) so `PYTHONPATH` and a `sitecustomize.py` in a project do nothing, startup strips the empty entry and untrusted working directory from `sys.path`, and child refresh processes run with the private data folder as working directory and `PYTHONSAFEPATH=1`.
+- Beehaus never registers itself with an AI agent without explicit consent (`--register` or a yes answer during setup).
+- Beehaus never writes a missing command into an agent's settings: the launcher passes its own absolute path as a hidden first argument (no environment variable) and uses a neighbour Python only when the Beehaus package is installed there, and `setup` verifies the command before registering it.
+- Beehaus never registers a Beehaus program located inside a `uv` or `pipx` cache folder: `setup` (when registering an agent or enabling recall) and `register` refuse ephemeral cache paths and tell you to install Beehaus first with `uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`.
+- Beehaus skips odd, oversized, or failing files without stopping a refresh or marking remembered skips incomplete: invalid UTF-8 filenames, names with `<`, `>`, control, line-separator, or text-direction characters, documents over 5 MiB and chats over 512 MiB skipped by size before opening, binary files with NUL bytes, unreadable files, named pipes, sockets, broken JSON, and files that exceed the per-file time limit of 5 seconds plus 1 second per MB, capped at 120 seconds.
+- Timed-out and binary NUL files are remembered by size, time, and inode until they change, 24 hours pass, the Beehaus version changes, or a manual `beehaus refresh` runs, and `status` lists up to 20 skipped files (with name and reason, plus the remaining count) wrapped as untrusted text.
+- If a background refresh fails, the next `status` and the next search answer report it in one sentence.
+- `beehaus serve` safely decodes broken UTF-8 bytes, rejects messages over 4 MB, returns a JSON-RPC parse error on deeply nested JSON without exiting, and escapes special characters (`#`, `?`, `%`, spaces) in SQLite database paths.
+- Indexing and `read` share one UTF-32/UTF-16 BOM and UTF-8 decoder, enforce the same unswallowable per-file time limit (5 seconds plus 1 second per MB, capped at 120 seconds, so ordinary 30 MB chats are indexed and readable) and 5 MiB whole-document size limit on `read`, and stop with exit code 2 (or an MCP tool error) when `config.json` is broken.
+
+## Known limits
+
+- Key removal catches known patterns, not every secret, and is not a guarantee. It does not cover values split over lines, encoded values, secrets without a name or a known format, or plain words after `is` in a sentence (for example "the password is sunflower").
+- Secrets inside file and folder names stay as they are, because `read` needs the exact path.
+- Requires a Python build whose SQLite module includes FTS5. If FTS5 is absent, Beehaus prints one sentence to stderr and exits with code 2.
+- Only documentation and config text files (`.md`, `.txt`, `.rst`, `.yaml`, `.yml`, `.json`, `.toml`, `.sh`) and the four supported agent chat formats are indexed.
+- Documents larger than 5 MiB are skipped by size before opening and refused by `read`. Chats larger than 512 MiB are skipped by size before opening; smaller transcripts are extracted up to 32 MiB and served by line window.
+- Indexing uses plain filesystem timestamps, sizes, and inodes for incremental updates. No file-watching daemon runs in the background; updates happen on `beehaus refresh`, `beehaus add`, `beehaus remove`, or when a search arrives more than 60 seconds after the last refresh.
+- Single words from deleted or edited files can stay in the index file until the next `forget` or `remove`.
+- Tested on Linux and macOS with the Python standard library `unittest` (run `tests/run_linked.sh` for a symlinked `TMPDIR`, `tests/bench.py` for the 5,000-file benchmark, and `tests/test_e2e.py` for a virtual environment end-to-end test). Windows is not supported because file locking uses `fcntl`.

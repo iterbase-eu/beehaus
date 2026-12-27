@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a bug in Beehaus (never report security vulnerabilities here)
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security vulnerabilities, do not open a public issue. Report privately at https://github.com/iterbase-eu/beehaus/security/advisories/new or email `hello@beehaus.dev`.
+        Never paste real secrets, keys, or private chats below; use synthetic examples.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Command or MCP call with synthetic input.
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Python version, and Beehaus version.
+      placeholder: "Ubuntu 24.04 / macOS 15, Python 3.12, Beehaus 1.0.0"
+    validations:
+      required: true

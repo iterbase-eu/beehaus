@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/iterbase-eu/beehaus/security/advisories/new
+    about: Use private vulnerability reporting (or email hello@beehaus.dev) instead of a public issue.

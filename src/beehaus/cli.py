@@ -1,0 +1,941 @@
+"""Beehaus command-line interface: setup, serve, refresh, search, read, status, forget, unforget, recall, uninstall."""
+
+from __future__ import annotations
+
+from . import LAUNCHER_ARG_PREFIX, sanitize_sys_path, set_launcher_path
+
+sanitize_sys_path()
+
+import argparse
+import errno
+import fcntl
+import json
+import os
+import shlex
+import sys
+import unicodedata
+from pathlib import Path
+from typing import Any, Sequence
+
+from .config import (
+    ConfigError,
+    MARKER_FILENAME,
+    canonical_disk_path,
+    check_adoptable_dir,
+    config_dir,
+    data_dir,
+    default_config,
+    has_valid_marker,
+    home_dir,
+    load_config,
+    require_fts5,
+    same_path_identity,
+    save_config,
+    validate_project_folder,
+)
+from .guards import GuardError, read_guarded
+from .mcp_server import run_stdio_server
+from .policy import forget_path, forget_path_detailed, unforget_path
+from .recall import run_recall
+from .register import (
+    BeehausCommandError,
+    SettingsFileError,
+    check_install_command,
+    detect_agent_binaries,
+    install_recall_hook,
+    mcp_json_snippet,
+    register_agent,
+    resolve_beehaus_command,
+    uninstall_recall_hook,
+    unregister_agent,
+)
+from .search import internal_search, internal_status
+from .sources import discover_chat_sources, make_folder_source
+from .writer import (
+    REFRESH_STALE_SECONDS,
+    WriterBusyError,
+    _record_refresh_failure,
+    is_refresh_running,
+    last_refresh_age_seconds,
+    maybe_start_background_refresh,
+    read_progress,
+    read_refresh_error,
+    reindex,
+)
+
+
+_TERMINAL_ESCAPE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
+def _escape_terminal_char(ch: str) -> str:
+    """Format one control, format, or line-separator character as a visible escape."""
+    if ch == "\n":
+        return "\\n"
+    if ch == "\r":
+        return "\\r"
+    if ch == "\t":
+        return "\\t"
+    code = ord(ch)
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    if code <= 0xFFFF:
+        return f"\\u{code:04x}"
+    return f"\\U{code:08x}"
+
+
+def escape_terminal_text(text: str, *, allow_newlines_and_tabs: bool = False) -> str:
+    """Escape control and format chars for safe terminal display while keeping normal accents."""
+    if not text:
+        return ""
+    out: list[str] = []
+    changed = False
+    n = len(text)
+    for idx, ch in enumerate(text):
+        if allow_newlines_and_tabs:
+            if ch in ("\n", "\t"):
+                out.append(ch)
+                continue
+            if ch == "\r" and idx + 1 < n and text[idx + 1] == "\n":
+                out.append(ch)
+                continue
+        if unicodedata.category(ch) in _TERMINAL_ESCAPE_CATEGORIES:
+            out.append(_escape_terminal_char(ch))
+            changed = True
+        else:
+            out.append(ch)
+    return "".join(out) if changed else text
+
+
+def _prompt_yes_no(question: str, default: bool = False) -> bool:
+    hint = "[Y/n]" if default else "[y/N]"
+    while True:
+        try:
+            answer = input(f"{question} {hint} ").strip().lower()
+        except EOFError:
+            return default
+        if not answer:
+            return default
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+
+
+_KNOWN_BEEHAUS_FILES = frozenset({
+    "config.json",
+    "index.db",
+    "index.db-wal",
+    "index.db-shm",
+    "index.db-journal",
+    "writer.lock",
+    "forgotten.json",
+    "forgotten.lock",
+    "refresh.progress.json",
+    "refresh.spawn.lock",
+    "refresh.spawn.json",
+    "refresh.error.json",
+    "refresh.stderr.log",
+})
+
+
+def _remove_beehaus_dir_files(target: Path) -> tuple[bool, list[str]]:
+    """Delete ONLY known Beehaus files by name, then remove the folder only when empty.
+
+    Returns (directory_removed, remaining_entry_names).
+    Raises RuntimeError if target is a symlink or lacks a valid Beehaus marker.
+    """
+    if not target.exists() and not target.is_symlink():
+        return False, []
+    if target.is_symlink() or not has_valid_marker(target):
+        raise RuntimeError(
+            f"Refused to remove {target}: folder does not contain a valid Beehaus marker file."
+        )
+
+    for name in _KNOWN_BEEHAUS_FILES:
+        cand = target / name
+        if not cand.is_symlink() and cand.is_file():
+            try:
+                cand.unlink()
+            except FileNotFoundError:
+                pass
+
+    # Delete known shadow database files (index.next.*) by prefix, only regular non-symlink files
+    try:
+        entries = list(target.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        if entry.name.startswith("index.next.") and not entry.is_symlink() and entry.is_file():
+            try:
+                entry.unlink()
+            except FileNotFoundError:
+                pass
+
+    # Clean known *.state files inside recall_state and remove recall_state only when empty
+    recall_dir = target / "recall_state"
+    if not recall_dir.is_symlink() and recall_dir.is_dir():
+        try:
+            for item in list(recall_dir.iterdir()):
+                if item.name.endswith(".state") and not item.is_symlink() and item.is_file():
+                    try:
+                        item.unlink()
+                    except FileNotFoundError:
+                        pass
+            if not any(recall_dir.iterdir()):
+                recall_dir.rmdir()
+        except OSError:
+            pass
+
+    marker = target / MARKER_FILENAME
+    if not marker.is_symlink() and marker.is_file():
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            pass
+
+    remaining = sorted(entry.name for entry in target.iterdir())
+    if not remaining:
+        target.rmdir()
+        return True, []
+    return False, remaining
+
+
+def safe_remove_beehaus_dir(target: Path) -> bool:
+    """Delete known Beehaus files from a marker-verified folder and remove the folder only when empty."""
+    removed, _ = _remove_beehaus_dir_files(target)
+    return removed
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    require_fts5()
+    interactive = sys.stdin.isatty() and not args.yes
+    hdir = home_dir()
+    ddir = data_dir()
+    cdir = config_dir()
+
+    check_adoptable_dir(cdir)
+    check_adoptable_dir(ddir)
+
+    existing_cfg = load_config(cdir)
+    cfg = dict(existing_cfg) if existing_cfg is not None else default_config()
+
+    selected_sources: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    existing_roots: list[str] = []
+
+    def _has_root(cand: str) -> bool:
+        return any(same_path_identity(existing, cand) for existing in existing_roots)
+
+    for src in cfg.get("sources", []):
+        entry = dict(src)
+        stored_root = os.path.normpath(os.path.abspath(str(entry["root"])))
+        entry["root"] = stored_root
+        if not _has_root(stored_root):
+            selected_sources.append(entry)
+            existing_roots.append(stored_root)
+            used_ids.add(entry["id"])
+
+    discovered = discover_chat_sources(hdir)
+
+    if not args.no_chats:
+        if interactive:
+            print("Discovered agent chats:")
+            for item in discovered:
+                real_root, _ = canonical_disk_path(item["root"])
+                if _has_root(real_root):
+                    continue
+                safe_root = escape_terminal_text(str(item["root"]))
+                label = f"{item['label']} ({safe_root}, {item['file_count']} files)"
+                if _prompt_yes_no(f"Index {label}?", default=item["file_count"] > 0):
+                    selected_sources.append(item["source"])
+                    used_ids.add(item["id"])
+                    existing_roots.append(real_root)
+        else:
+            for item in discovered:
+                real_root, _ = canonical_disk_path(item["root"])
+                if _has_root(real_root):
+                    continue
+                if item["exists"] or item["file_count"] > 0:
+                    selected_sources.append(item["source"])
+                    used_ids.add(item["id"])
+                    existing_roots.append(real_root)
+
+    folders: list[str] = list(args.add_folder or [])
+    if interactive:
+        print("Add project folders to index (leave blank to skip or finish):")
+        while True:
+            try:
+                raw = input("Folder path: ").strip()
+            except EOFError:
+                break
+            if not raw:
+                break
+            try:
+                validated = validate_project_folder(
+                    raw,
+                    home=hdir,
+                    beehaus_data_dir=ddir,
+                    beehaus_config_dir=cdir,
+                )
+                folders.append(str(validated))
+            except ValueError as err:
+                print(f"Refused: {escape_terminal_text(str(err))}", file=sys.stderr)
+
+    for folder in folders:
+        try:
+            validated = validate_project_folder(
+                folder,
+                home=hdir,
+                beehaus_data_dir=ddir,
+                beehaus_config_dir=cdir,
+            )
+        except ValueError as err:
+            safe_folder = escape_terminal_text(str(folder))
+            safe_err = escape_terminal_text(str(err))
+            print(f"Refused folder '{safe_folder}': {safe_err}", file=sys.stderr)
+            return 2
+        real_root, _ = canonical_disk_path(validated)
+        if not _has_root(real_root):
+            src = make_folder_source(validated, used_ids)
+            selected_sources.append(src)
+            used_ids.add(src["id"])
+            existing_roots.append(real_root)
+
+    cfg["sources"] = selected_sources
+    registered: dict[str, Any] = {
+        k: (dict(v) if isinstance(v, dict) else v)
+        for k, v in cfg.get("registered", {}).items()
+    }
+
+    # MCP registration (consent required)
+    agents_to_register: list[str] = []
+    if args.register:
+        for item in args.register.split(","):
+            agent = item.strip().lower()
+            if agent:
+                if agent not in ("claude", "codex"):
+                    print(f"Unsupported agent in --register: {agent}", file=sys.stderr)
+                    return 2
+                agents_to_register.append(agent)
+    elif interactive:
+        detected = detect_agent_binaries()
+        for agent in ("claude", "codex"):
+            if agent in detected and _prompt_yes_no(
+                f"Register Beehaus MCP server with {agent}?",
+                default=False,
+            ):
+                agents_to_register.append(agent)
+
+    # Optional Claude Code prompt recall hook (off by default)
+    want_recall = bool(args.enable_recall)
+    if not want_recall and interactive:
+        want_recall = _prompt_yes_no("Enable Claude Code prompt recall hook?", default=False)
+
+    beehaus_cmd: list[str] | None = None
+    cmd_error: str | None = None
+    try:
+        beehaus_cmd = resolve_beehaus_command()
+        check_install_command(beehaus_cmd)
+    except BeehausCommandError as err:
+        beehaus_cmd = None
+        cmd_error = escape_terminal_text(str(err))
+        if agents_to_register or want_recall:
+            print(cmd_error, file=sys.stderr)
+            return 1
+
+    for agent in agents_to_register:
+        assert beehaus_cmd is not None
+        res = register_agent(agent, beehaus_bin=beehaus_cmd)
+        if res.get("ok"):
+            registered[agent] = {"command": res["command"]}
+            print(f"Registered Beehaus with {agent}.")
+        else:
+            err_text = res.get("error") or res.get("stderr")
+            print(f"Could not register with {agent}: {err_text}", file=sys.stderr)
+
+    if not agents_to_register:
+        if beehaus_cmd is not None:
+            print("MCP client configuration snippet for other agents:")
+            print(mcp_json_snippet(beehaus_bin=beehaus_cmd))
+        else:
+            note = cmd_error or (
+                "Note: install beehaus first to generate an MCP client configuration snippet."
+            )
+            print(note, file=sys.stderr)
+
+    recall_failed = False
+    if want_recall:
+        assert beehaus_cmd is not None
+        prior_receipt = registered.get("recall_hook")
+        try:
+            hook_receipt = install_recall_hook(beehaus_bin=beehaus_cmd)
+        except (SettingsFileError, BeehausCommandError, ValueError, OSError) as err:
+            msg = " ".join(str(err).splitlines()).strip()
+            print(msg, file=sys.stderr)
+            recall_failed = True
+        else:
+            if hook_receipt.get("already_present") and isinstance(prior_receipt, dict):
+                registered["recall_hook"] = prior_receipt
+            else:
+                registered["recall_hook"] = hook_receipt
+            safe_hook_path = escape_terminal_text(str(hook_receipt["path"]))
+            print(f"Installed Claude Code recall hook in {safe_hook_path}.")
+
+    cfg["registered"] = registered
+    saved = save_config(cfg, cdir)
+    print(f"Saved config to {escape_terminal_text(str(saved))}")
+
+    if not args.no_index:
+        try:
+            summary = reindex(ddir, cfg)
+        except WriterBusyError:
+            print(
+                "Another refresh is already running. Settings were saved; run 'beehaus refresh' once it finishes.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"Indexed {summary['indexed']} file(s).")
+    return 1 if recall_failed else 0
+
+
+def _cmd_add(args: argparse.Namespace) -> int:
+    require_fts5()
+    hdir = home_dir()
+    ddir = data_dir()
+    cdir = config_dir()
+
+    check_adoptable_dir(cdir)
+    check_adoptable_dir(ddir)
+
+    try:
+        validated = validate_project_folder(
+            args.folder,
+            home=hdir,
+            beehaus_data_dir=ddir,
+            beehaus_config_dir=cdir,
+        )
+    except ValueError as err:
+        safe_folder = escape_terminal_text(str(args.folder))
+        safe_err = escape_terminal_text(str(err))
+        print(f"Refused folder '{safe_folder}': {safe_err}", file=sys.stderr)
+        return 2
+
+    existing_cfg = load_config(cdir)
+    cfg = dict(existing_cfg) if existing_cfg is not None else default_config()
+    sources_list = [dict(s) for s in cfg.get("sources", [])]
+    used_ids = {s["id"] for s in sources_list}
+    real_root, _ = canonical_disk_path(validated)
+    already = any(same_path_identity(s["root"], real_root) for s in sources_list)
+
+    if not already:
+        src = make_folder_source(validated, used_ids)
+        sources_list.append(src)
+        cfg["sources"] = sources_list
+        save_config(cfg, cdir)
+        print(f"Added folder {escape_terminal_text(real_root)}")
+    else:
+        print(f"Folder already configured: {escape_terminal_text(real_root)}")
+
+    try:
+        summary = reindex(ddir, cfg)
+    except WriterBusyError:
+        print(
+            "Another refresh is already running. Folder was saved; run 'beehaus refresh' once it finishes.",
+            file=sys.stderr,
+        )
+        return 0
+    print(f"Indexed {summary['indexed']} file(s).")
+    return 0
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    require_fts5()
+    ddir = data_dir()
+    cdir = config_dir()
+
+    cfg = load_config(cdir)
+    if cfg is None:
+        print("Beehaus is not configured yet. Run 'beehaus setup' first.", file=sys.stderr)
+        return 1
+
+    raw_abs = os.path.abspath(os.path.expanduser(args.folder))
+    target_real, _ = canonical_disk_path(raw_abs)
+    kept: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    for src in cfg.get("sources", []):
+        src_abs = os.path.abspath(str(src["root"]))
+        if same_path_identity(src_abs, target_real) or same_path_identity(src_abs, raw_abs):
+            removed.append(src)
+        else:
+            kept.append(src)
+
+    if not removed:
+        print(f"Folder is not configured: {escape_terminal_text(target_real)}", file=sys.stderr)
+        return 1
+
+    cfg["sources"] = kept
+    save_config(cfg, cdir)
+    safe_target = escape_terminal_text(target_real)
+    try:
+        summary = reindex(ddir, cfg, secure_purge=True)
+    except WriterBusyError:
+        print(f"Removed folder {safe_target}.")
+        print(
+            "Another refresh is already running. Removal was saved; "
+            "run 'beehaus refresh' once it finishes.",
+            file=sys.stderr,
+        )
+        return 0
+    if summary.get("warning"):
+        print(f"Warning: {escape_terminal_text(str(summary['warning']))}", file=sys.stderr)
+    print(f"Removed folder {safe_target}. Indexed {summary['indexed']} file(s).")
+    return 0
+
+
+def _cmd_serve(_args: argparse.Namespace) -> int:
+    return run_stdio_server()
+
+
+def _cmd_refresh(args: argparse.Namespace) -> int:
+    """Refresh the local search index immediately."""
+    require_fts5()
+    ddir = data_dir()
+    try:
+        cfg = load_config()
+    except ConfigError as err:
+        if args.quiet:
+            _record_refresh_failure(ddir, str(err))
+        raise
+    if cfg is None:
+        msg = "Beehaus is not configured yet. Run 'beehaus setup' first."
+        if args.quiet:
+            _record_refresh_failure(ddir, msg)
+        else:
+            print(msg, file=sys.stderr)
+        return 1
+    try:
+        summary = reindex(
+            ddir,
+            cfg,
+            retry_remembered=not getattr(args, "background", False),
+        )
+    except WriterBusyError:
+        if args.quiet:
+            return 0
+        print("Another refresh is already running.", file=sys.stderr)
+        return 1
+    except Exception as err:
+        if args.quiet:
+            _record_refresh_failure(ddir, str(err))
+        raise
+    if not args.quiet:
+        print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    """Search indexed chats and project folders from the terminal."""
+    require_fts5()
+    cfg = load_config()
+    if cfg is None:
+        print("Beehaus is not configured yet. Run 'beehaus setup' first.", file=sys.stderr)
+        return 1
+    ddir = data_dir()
+    db_file = ddir / "index.db"
+    refresh_error = read_refresh_error(ddir)
+    if not db_file.exists():
+        info = maybe_start_background_refresh(ddir)
+        refresh_error = refresh_error or info.get("error")
+        done = read_progress(ddir)
+        payload: dict[str, Any] = {
+            "building": True,
+            "refreshing": bool(info.get("running", False)),
+            "files_done": done,
+            "count": 0,
+            "hits": [],
+            "message": f"First index is being built ({done} files done).",
+        }
+        if refresh_error:
+            payload["refresh_error"] = refresh_error
+            payload["warning"] = refresh_error
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(payload["message"])
+            if refresh_error:
+                print(f"Warning: {escape_terminal_text(refresh_error)}")
+        return 0
+
+    age = last_refresh_age_seconds(ddir)
+    if age is not None and age > REFRESH_STALE_SECONDS:
+        info = maybe_start_background_refresh(ddir)
+        refreshing = bool(info.get("running", False))
+        refresh_error = refresh_error or info.get("error")
+    else:
+        refreshing = is_refresh_running(ddir)
+
+    req = {
+        "query": args.query,
+        "limit": args.limit,
+        "folder": args.folder,
+        "ext": args.ext,
+        "since": args.since,
+        "chats": args.chats,
+        "syntax": args.syntax,
+        "ranking": args.ranking,
+    }
+    try:
+        res = internal_search(db_file, req, cfg)
+    except ValueError as err:
+        print(f"Bad query: {err}", file=sys.stderr)
+        return 2
+    res["refreshing"] = refreshing
+    if refresh_error:
+        res["refresh_error"] = refresh_error
+        res["warning"] = refresh_error
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    if refresh_error:
+        print(f"Warning: {escape_terminal_text(refresh_error)}")
+    if not res["results"]:
+        print("No hits.")
+        return 0
+    for hit in res["results"]:
+        line_info = f":{hit['start_line']}" if hit.get("start_line") else ""
+        safe_path = escape_terminal_text(str(hit["path"]))
+        safe_kind = escape_terminal_text(str(hit["kind"]))
+        safe_title = escape_terminal_text(str(hit.get("title") or ""))
+        print(f"{safe_path}{line_info} [{safe_kind}] {safe_title}")
+        if hit.get("heading"):
+            print(f"  {escape_terminal_text(str(hit['heading']))}")
+        if hit.get("snippet"):
+            print(f"  {escape_terminal_text(str(hit['snippet']))}")
+    return 0
+
+
+def _cmd_read(args: argparse.Namespace) -> int:
+    """Read lines from an indexed file through Beehaus guards."""
+    require_fts5()
+    cfg = load_config()
+    if cfg is None:
+        print("Beehaus is not configured yet. Run 'beehaus setup' first.", file=sys.stderr)
+        return 1
+    try:
+        data = read_guarded(
+            args.path,
+            session=None,
+            registry=cfg,
+            db_dir=data_dir(),
+            offset=args.offset,
+            limit_lines=args.limit_lines,
+            require_session=False,
+        )
+    except GuardError as err:
+        print(f"{err.code}: {escape_terminal_text(err.message)}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        content = data["content"]
+        if sys.stdout.isatty():
+            content = escape_terminal_text(content, allow_newlines_and_tabs=True)
+        print(content)
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    """Print index counts, skipped items, folders, and warnings safely escaped for terminals."""
+    require_fts5()
+    cfg = load_config()
+    if cfg is None:
+        if args.json:
+            empty = {
+                "configured": False,
+                "indexed": False,
+                "files": 0,
+                "chunks": 0,
+                "skipped_files": 0,
+            }
+            print(json.dumps(empty, indent=2))
+        else:
+            print("Beehaus is not configured. Run 'beehaus setup'.")
+        return 0
+    st = internal_status(data_dir() / "index.db", cfg)
+    st["configured"] = True
+    st["refreshing"] = is_refresh_running(data_dir())
+    if args.json:
+        print(json.dumps(st, indent=2))
+        return 0
+    print(
+        f"Files: {st['files']}  Chunks: {st['chunks']}  Skipped: {st['skipped_files']}  "
+        f"Last refresh: {st['last_refresh'] or 'never'}"
+    )
+    for kind, count in sorted(st.get("files_by_kind", {}).items()):
+        c_count = st.get("chunks_by_kind", {}).get(kind, 0)
+        print(f"  {escape_terminal_text(str(kind))}: {count} files, {c_count} chunks")
+    print("Folders:")
+    for folder in st.get("folders", []):
+        f_status = folder.get("status")
+        status_note = f" [{f_status}]" if f_status not in (None, "ok") else ""
+        fid = escape_terminal_text(str(folder["id"]))
+        fkind = escape_terminal_text(str(folder["kind"]))
+        froot = escape_terminal_text(str(folder["root"]))
+        print(f"  {fid} ({fkind}): {froot}{status_note}")
+    skipped_items = st.get("skipped_items") or []
+    skipped_more = int(st.get("skipped_more") or 0)
+    if skipped_items:
+        print("Skipped files:")
+        for item in skipped_items:
+            sname = escape_terminal_text(str(item["name"]))
+            sreason = escape_terminal_text(str(item["reason"]))
+            print(f"  {sname} ({sreason})")
+        if skipped_more > 0:
+            print(f"  ... and {skipped_more} more skipped file(s)")
+    for warning in st.get("warnings", []):
+        print(f"Warning: {escape_terminal_text(str(warning))}")
+    return 0
+
+
+def _cmd_forget(args: argparse.Namespace) -> int:
+    """Exclude a path using its index spelling and report missing or unindexed targets."""
+    ddir = data_dir()
+    detail = forget_path_detailed(ddir, args.path)
+    canonical = detail["forgotten"]
+    exists = detail["exists"]
+    paths = detail["paths"]
+    payload: dict[str, Any] = {
+        "ok": True,
+        "forgotten": canonical,
+        "exists": exists,
+        "purged": detail["purged"],
+        "count": len(paths),
+        "wal_checkpoint_complete": detail["checkpoint_complete"],
+    }
+    if detail.get("note"):
+        payload["note"] = detail["note"]
+        print(f"Note: {escape_terminal_text(str(detail['note']))}", file=sys.stderr)
+    if not detail["checkpoint_complete"] and detail.get("warning"):
+        payload["warning"] = detail["warning"]
+        print(f"Warning: {escape_terminal_text(str(detail['warning']))}", file=sys.stderr)
+    print(json.dumps(payload))
+    return 0
+
+
+def _cmd_unforget(args: argparse.Namespace) -> int:
+    """Remove a path from the forgotten list using its index spelling."""
+    ddir = data_dir()
+    from .config import canonical_index_path
+    from .policy import _configured_roots
+
+    canonical, _exists = canonical_index_path(args.path, _configured_roots())
+    paths = unforget_path(ddir, canonical)
+    print(json.dumps({"ok": True, "unforgotten": canonical, "count": len(paths)}))
+    return 0
+
+
+def _cmd_recall(_args: argparse.Namespace) -> int:
+    return run_recall()
+
+
+def _cmd_uninstall(args: argparse.Namespace) -> int:
+    cdir = config_dir()
+    ddir = data_dir()
+    cfg = load_config(cdir) if (cdir / "config.json").exists() else None
+    registered = cfg.get("registered", {}) if isinstance(cfg, dict) else {}
+
+    plan: list[str] = []
+    for agent in ("claude", "codex"):
+        if registered.get(agent):
+            plan.append(f"Unregister MCP server from {agent}")
+    if registered.get("recall_hook"):
+        hook_p = escape_terminal_text(str(registered["recall_hook"].get("path")))
+        plan.append(f"Remove recall hook entry from {hook_p}")
+    if cdir.exists():
+        plan.append(f"Remove config folder {escape_terminal_text(str(cdir))}")
+    if ddir.exists():
+        plan.append(f"Remove data folder {escape_terminal_text(str(ddir))}")
+
+    if not plan:
+        print("Nothing to remove.")
+        return 0
+
+    print("Beehaus uninstall will:")
+    for item in plan:
+        print(f"  - {item}")
+
+    if not args.yes:
+        if not _prompt_yes_no("Proceed with uninstall?", default=False):
+            print("Uninstall cancelled.")
+            return 0
+
+    # Verify markers BEFORE removing anything so non-Beehaus dirs are refused cleanly
+    for directory in (cdir, ddir):
+        if (directory.exists() or directory.is_symlink()) and (directory.is_symlink() or not has_valid_marker(directory)):
+            print(
+                f"Refused to remove {directory}: folder does not contain a valid Beehaus marker file.",
+                file=sys.stderr,
+            )
+            return 1
+
+    # Acquire the write lock first so uninstall never races an active refresh
+    lock_fd: int | None = None
+    if ddir.is_dir() and not ddir.is_symlink() and has_valid_marker(ddir):
+        lock_path = ddir / "writer.lock"
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            print(
+                "Another Beehaus refresh is running. Wait for it to finish and run 'beehaus uninstall' again.",
+                file=sys.stderr,
+            )
+            return 1
+        except OSError as err:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            detail = "writer.lock is a symbolic link" if err.errno == errno.ELOOP else (err.strerror or str(err))
+            print(f"Refused to uninstall while lock could not be acquired ({detail}).", file=sys.stderr)
+            return 1
+
+    try:
+        failures: list[str] = []
+        for agent in ("claude", "codex"):
+            if registered.get(agent):
+                res = unregister_agent(agent)
+                if not res.get("ok"):
+                    manual_cmd = shlex.join(res["command"])
+                    detail = res.get("error") or res.get("stderr") or f"exit code {res.get('returncode')}"
+                    msg = f"Could not unregister {agent} ({detail}). Run manually: {manual_cmd}"
+                    failures.append(msg)
+                    print(msg, file=sys.stderr)
+        if registered.get("recall_hook"):
+            hres = uninstall_recall_hook(registered["recall_hook"])
+            if not hres.get("ok"):
+                settings_file = hres.get("path") or registered["recall_hook"].get("path") or "~/.claude/settings.json"
+                detail = hres.get("error") or hres.get("reason") or "unknown error"
+                msg = (
+                    f"Could not remove recall hook from {settings_file} ({detail}). "
+                    f"Remove the beehaus recall entry manually, e.g. edit {shlex.quote(str(settings_file))}."
+                )
+                failures.append(msg)
+                print(msg, file=sys.stderr)
+
+        leftovers: list[tuple[Path, list[str]]] = []
+        for directory in (cdir, ddir):
+            _removed, remaining = _remove_beehaus_dir_files(directory)
+            if remaining:
+                leftovers.append((directory, remaining))
+        for directory, remaining in leftovers:
+            safe_dir = escape_terminal_text(str(directory))
+            safe_rem = ", ".join(escape_terminal_text(name) for name in remaining)
+            print(
+                f"Left {safe_dir} in place because other files are present: {safe_rem}",
+                file=sys.stderr,
+            )
+        if failures:
+            print("Beehaus removed its own files, but one or more external registrations failed.", file=sys.stderr)
+            return 1
+        print("Beehaus removed.")
+        return 0
+    finally:
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(lock_fd)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="beehaus", description="Local search for AI agent chats and project folders.")
+    sub = parser.add_subparsers(dest="command")
+
+    p_setup = sub.add_parser("setup", help="Configure chat sources, project folders, and optional agent hooks.")
+    p_setup.add_argument("--yes", action="store_true", help="Run non-interactively using discovered chats.")
+    p_setup.add_argument("--no-chats", action="store_true", help="Do not include discovered AI agent chats.")
+    p_setup.add_argument("--add-folder", action="append", default=[], help="Add a project folder (repeatable).")
+    p_setup.add_argument("--register", help="Comma-separated agents to register (claude,codex).")
+    p_setup.add_argument("--enable-recall", action="store_true", help="Install Claude Code UserPromptSubmit recall hook.")
+    p_setup.add_argument("--no-index", action="store_true", help="Write config without building the initial index.")
+    p_setup.set_defaults(func=_cmd_setup)
+
+    p_add = sub.add_parser("add", help="Add a project folder and refresh the index.")
+    p_add.add_argument("folder", help="Folder path to add.")
+    p_add.set_defaults(func=_cmd_add)
+
+    p_remove = sub.add_parser("remove", help="Remove a configured project folder and refresh the index.")
+    p_remove.add_argument("folder", help="Folder path to remove.")
+    p_remove.set_defaults(func=_cmd_remove)
+
+    p_serve = sub.add_parser("serve", help="Run the MCP server over stdio.")
+    p_serve.set_defaults(func=_cmd_serve)
+
+    p_refresh = sub.add_parser("refresh", help="Refresh the local search index.")
+    p_refresh.add_argument("--quiet", action="store_true", help="Suppress stdout output.")
+    p_refresh.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    p_refresh.set_defaults(func=_cmd_refresh)
+
+    p_search = sub.add_parser("search", help="Search indexed chats and project files.")
+    p_search.add_argument("query", help="Search terms.")
+    p_search.add_argument("--limit", type=int, default=10)
+    p_search.add_argument("--folder", help="Narrow search to an absolute folder path.")
+    p_search.add_argument("--ext", help="Filter by extension.")
+    p_search.add_argument("--since", help="Lookback duration (e.g. 24h, 7d).")
+    p_search.add_argument("--chats", choices=("include", "exclude", "only"), default="include")
+    p_search.add_argument("--syntax", choices=("plain", "boolean"), default="plain")
+    p_search.add_argument("--ranking", choices=("hybrid", "bm25", "recent"), default="hybrid")
+    p_search.add_argument("--json", action="store_true")
+    p_search.set_defaults(func=_cmd_search)
+
+    p_read = sub.add_parser("read", help="Read lines from an indexed file through Beehaus guards.")
+    p_read.add_argument("path", help="Absolute path of the indexed file.")
+    p_read.add_argument("--offset", type=int, default=1)
+    p_read.add_argument("--limit-lines", type=int, default=200)
+    p_read.add_argument("--json", action="store_true")
+    p_read.set_defaults(func=_cmd_read)
+
+    p_status = sub.add_parser("status", help="Show index counts, last refresh, and folders.")
+    p_status.add_argument("--json", action="store_true")
+    p_status.set_defaults(func=_cmd_status)
+
+    p_forget = sub.add_parser("forget", help="Exclude a path from search and read immediately.")
+    p_forget.add_argument("path", help="Path to forget.")
+    p_forget.set_defaults(func=_cmd_forget)
+
+    p_unforget = sub.add_parser("unforget", help="Remove a path from the forgotten list.")
+    p_unforget.add_argument("path", help="Path to unforget.")
+    p_unforget.set_defaults(func=_cmd_unforget)
+
+    p_recall = sub.add_parser("recall", help="Claude Code UserPromptSubmit hook handler.")
+    p_recall.set_defaults(func=_cmd_recall)
+
+    p_uninstall = sub.add_parser("uninstall", help="Remove Beehaus config, index, and registered entries.")
+    p_uninstall.add_argument("--yes", action="store_true", help="Skip confirmation prompt.")
+    p_uninstall.set_defaults(func=_cmd_uninstall)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse CLI arguments (stripping the hidden launcher path if present) and dispatch."""
+    sanitize_sys_path()
+    raw_argv = list(argv) if argv is not None else list(sys.argv[1:])
+    if raw_argv and raw_argv[0].startswith(LAUNCHER_ARG_PREFIX):
+        set_launcher_path(raw_argv[0][len(LAUNCHER_ARG_PREFIX) :])
+        raw_argv = raw_argv[1:]
+    else:
+        set_launcher_path(None)
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
+    if not hasattr(args, "func"):
+        parser.print_help()
+        return 0
+    try:
+        return int(args.func(args))
+    except ConfigError as err:
+        print(escape_terminal_text(str(err)), file=sys.stderr)
+        return 2

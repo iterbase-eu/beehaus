@@ -1,0 +1,143 @@
+#!/bin/sh
+# Beehaus launcher: starts Python in isolated mode (-I) so PYTHONPATH and
+# any sitecustomize.py in the working directory or project do nothing.
+set -eu
+
+# Keep only absolute PATH folders, so that no helper comes from the current folder.
+clean_path=""
+old_ifs=$IFS
+IFS=:
+set -f
+for d in ${PATH:-}; do
+    case "$d" in
+        /*) clean_path="${clean_path:+$clean_path:}$d" ;;
+    esac
+done
+set +f
+IFS=$old_ifs
+PATH="${clean_path:-/usr/bin:/bin}"
+export PATH
+
+script="$0"
+case "$script" in
+    */*) ;;
+    *)
+        found=$(command -v -- "$script" 2>/dev/null || true)
+        if [ -n "$found" ]; then
+            script="$found"
+        fi
+        ;;
+esac
+
+hops=0
+while [ -L "$script" ] && [ "$hops" -lt 40 ]; do
+    link=$(readlink "$script")
+    case "$link" in
+        /*) script="$link" ;;
+        *) script="$(dirname "$script")/$link" ;;
+    esac
+    hops=$((hops + 1))
+done
+
+bindir=$(CDPATH= cd -- "$(dirname "$script")" && pwd -P)
+launcher="$bindir/$(basename "$script")"
+prefix=$(CDPATH= cd -- "$bindir/.." && pwd -P)
+
+# Never fall back to a python3 from the current folder or a relative PATH entry.
+no_python3() {
+    echo "beehaus: no python3 found in an absolute PATH folder" >&2
+    exit 127
+}
+
+find_other_python3() {
+    set -f
+    old_ifs=$IFS
+    IFS=:
+    for d in ${PATH:-}; do
+        case "$d" in
+            /*) ;;
+            *) continue ;;
+        esac
+        d_real=$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P || true)
+        if [ -n "$d_real" ] && [ "$d_real" != "$bindir" ] && [ -x "$d_real/python3" ]; then
+            IFS=$old_ifs
+            printf '%s\n' "$d_real/python3"
+            return 0
+        fi
+    done
+    IFS=$old_ifs
+    return 1
+}
+
+pkg_site=""
+pkg_editable=""
+for candidate in \
+    "$prefix"/lib/python*/site-packages \
+    "$prefix"/lib64/python*/site-packages \
+    "$prefix"/lib/python*/dist-packages \
+    "$prefix"/lib/python3/dist-packages
+do
+    if [ -f "$candidate/beehaus/__init__.py" ]; then
+        pkg_site="$candidate"
+        break
+    fi
+    for pth in \
+        "$candidate"/__editable__.beehaus*.pth \
+        "$candidate"/beehaus*.pth \
+        "$candidate"/beehaus.egg-link
+    do
+        if [ -f "$pth" ]; then
+            pkg_editable="$candidate"
+            break 2
+        fi
+    done
+done
+
+arg0="--_beehaus-launcher=$launcher"
+
+if [ -f "$prefix/pyvenv.cfg" ] && { [ -n "$pkg_site" ] || [ -n "$pkg_editable" ]; }; then
+    if [ -x "$bindir/python" ]; then
+        exec "$bindir/python" -I -m beehaus "$arg0" "$@"
+    fi
+    if [ -x "$bindir/python3" ]; then
+        exec "$bindir/python3" -I -m beehaus "$arg0" "$@"
+    fi
+fi
+
+if [ -n "$pkg_site" ]; then
+    py=$(find_other_python3 || true)
+    if [ -z "$py" ]; then
+        if [ -x "$bindir/python3" ]; then
+            py="$bindir/python3"
+        elif [ -x "$bindir/python" ]; then
+            py="$bindir/python"
+        else
+            no_python3
+        fi
+    fi
+    exec "$py" -I -c \
+        "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('beehaus', run_name='__main__')" \
+        "$pkg_site" "$arg0" "$@"
+fi
+
+if [ -n "$pkg_editable" ]; then
+    py=$(find_other_python3 || true)
+    if [ -z "$py" ]; then
+        if [ -x "$bindir/python3" ]; then
+            py="$bindir/python3"
+        elif [ -x "$bindir/python" ]; then
+            py="$bindir/python"
+        else
+            no_python3
+        fi
+    fi
+    exec "$py" -I -c \
+        "import runpy, site, sys; site.addsitedir(sys.argv.pop(1)); runpy.run_module('beehaus', run_name='__main__')" \
+        "$pkg_editable" "$arg0" "$@"
+fi
+
+py=$(find_other_python3 || true)
+if [ -n "$py" ]; then
+    exec "$py" -I -m beehaus "$arg0" "$@"
+fi
+no_python3
