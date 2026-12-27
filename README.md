@@ -23,6 +23,8 @@ beehaus setup
 
 ## How it works
 
+<p align="center"><img src="docs/house.webp" alt="A house in the night, cut open. A bee flies through its rooms: old chats in the attic, scissors that cut a password out, a honeycomb where every word has a cell, a window where your agent asks and gets a slip of paper, and a bed."></p>
+
 1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your files stay as they are.
 2. **It cuts out the keys.** Before anything is stored. `the staging password is hunter2` becomes `the staging password is [removed: SECRET]`.
 3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on.
@@ -39,6 +41,8 @@ That was the story. This is how it's built, exactly. The rows below are real: th
 
 Everything is in one SQLite file, `~/.local/share/beehaus/index.db`. Only you can read it (mode `0600`). Four tables matter:
 
+<img src="docs/database.webp" alt="The file index.db drawn as a cabinet with four open drawers: documents, chunks, chunks_fts and docs_fts. The same rows follow below as tables.">
+
 **`documents`**: one row per file.
 
 | id | path | title | time |
@@ -48,6 +52,8 @@ Everything is in one SQLite file, `~/.local/share/beehaus/index.db`. Only you ca
 | 3 | `-shop/cart.jsonl` | The cart on the shop is empty after a deploy. | 22 June |
 
 **`chunks`**: the passages. A chat can be a book, and a hit should be a page. So every text is cut into passages of at most 3,500 characters. They overlap by 400, so that no sentence gets lost at a cut. The cut is made at a heading or an empty line if there is one.
+
+<img src="docs/passages.webp" alt="A long strip of paper, cut into three passages. The last 400 characters of one are also the first of the next.">
 
 | id | document | lines | text |
 | --- | --- | --- | --- |
@@ -73,6 +79,8 @@ A search first wants all words in one passage. People search like that. Agents d
 > how did we fix the login cookie on the shop
 
 No passage has all of those words. So the question goes down a staircase and drops something on every step, until a passage fits:
+
+<img src="docs/stairs.webp" alt="The question goes down a staircase and loses its small words, then the word fix, until login, cookie and shop are left. A pile on every step shows how many of 3,065 real questions found their answer there. The same follows below as tables.">
 
 | Step | What is dropped | Here |
 | --- | --- | --- |
@@ -110,6 +118,8 @@ The best passage goes first. The score is BM25, the usual one for text search: a
 If the same text is in several files, you get it once.
 
 ### Vectors
+
+<img src="docs/vectors.webp" alt="Left, how a vector sees four words: car next to vehicle, E0308 next to E0309. Right, how Beehaus sees them: four separate cells.">
 
 None. A vector is what an AI model makes of a text: a few hundred numbers for what it roughly means. That finds "vehicle" when you ask for "car", and Beehaus doesn't. But:
 
