@@ -106,14 +106,16 @@ def escape_terminal_text(text: str, *, allow_newlines_and_tabs: bool = False) ->
     return "".join(out) if changed else text
 
 
-def _prompt_yes_no(question: str, default: bool = False) -> bool:
-    hint = "[Y/n]" if default else "[y/N]"
+def _prompt_yes_no(question: str, default: bool | None = False) -> bool:
+    """Ask until there is a clear answer. With default=None, Enter alone is not one."""
+    hint = {True: "[Y/n]", False: "[y/N]", None: "[y/n]"}[default]
     while True:
         try:
             answer = input(f"{question} {hint} ").strip().lower()
         except EOFError:
-            return default
-        if not answer:
+            print()
+            return bool(default)
+        if not answer and default is not None:
             return default
         if answer in ("y", "yes"):
             return True
@@ -206,6 +208,34 @@ def safe_remove_beehaus_dir(target: Path) -> bool:
     return removed
 
 
+_AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+CONNECT_HELP_URL = "https://github.com/iterbase-eu/beehaus/blob/main/docs/REFERENCE.md#connect-another-mcp-agent"
+
+
+def _how_many(count: int, thing: str) -> str:
+    return f"{count:,} {thing}" if count == 1 else f"{count:,} {thing}s"
+
+
+def _short_path(path: str | Path) -> str:
+    text, home = str(path), str(home_dir())
+    return escape_terminal_text("~" + text[len(home) :] if text.startswith(home + os.sep) else text)
+
+
+def _ask_chat_sources(discovered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ask about every agent that has chats here. The others are only named."""
+    found = [item for item in discovered if item["file_count"]]
+    missing = [item["label"].removesuffix(" chats") for item in discovered if not item["file_count"]]
+    chosen = []
+    for item in found:
+        name = item["label"].removesuffix(" chats")
+        amount = _how_many(item["file_count"], "chat")
+        if _prompt_yes_no(f"Read {name}? {amount} in {_short_path(item['root'])}", default=True):
+            chosen.append(item)
+    if missing:
+        print(f"No new chats from: {', '.join(missing)}. If that changes, run beehaus setup again.")
+    return chosen
+
+
 def _cmd_setup(args: argparse.Namespace) -> int:
     require_fts5()
     interactive = sys.stdin.isatty() and not args.yes
@@ -239,17 +269,11 @@ def _cmd_setup(args: argparse.Namespace) -> int:
 
     if not args.no_chats:
         if interactive:
-            print("Discovered agent chats:")
-            for item in discovered:
-                real_root, _ = canonical_disk_path(item["root"])
-                if _has_root(real_root):
-                    continue
-                safe_root = escape_terminal_text(str(item["root"]))
-                label = f"{item['label']} ({safe_root}, {item['file_count']} files)"
-                if _prompt_yes_no(f"Index {label}?", default=item["file_count"] > 0):
-                    selected_sources.append(item["source"])
-                    used_ids.add(item["id"])
-                    existing_roots.append(real_root)
+            new_items = [item for item in discovered if not _has_root(canonical_disk_path(item["root"])[0])]
+            for item in _ask_chat_sources(new_items):
+                selected_sources.append(item["source"])
+                used_ids.add(item["id"])
+                existing_roots.append(canonical_disk_path(item["root"])[0])
         else:
             for item in discovered:
                 real_root, _ = canonical_disk_path(item["root"])
@@ -262,10 +286,11 @@ def _cmd_setup(args: argparse.Namespace) -> int:
 
     folders: list[str] = list(args.add_folder or [])
     if interactive:
-        print("Add project folders to index (leave blank to skip or finish):")
+        print()
+        print("It can read notes too. Type a folder, or just press Enter.")
         while True:
             try:
-                raw = input("Folder path: ").strip()
+                raw = input("Folder: ").strip()
             except EOFError:
                 break
             if not raw:
@@ -279,7 +304,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                 )
                 folders.append(str(validated))
             except ValueError as err:
-                print(f"Refused: {escape_terminal_text(str(err))}", file=sys.stderr)
+                print(f"Not this one: {escape_terminal_text(str(err))}", file=sys.stderr)
 
     for folder in folders:
         try:
@@ -319,17 +344,21 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                 agents_to_register.append(agent)
     elif interactive:
         detected = detect_agent_binaries()
+        print()
         for agent in ("claude", "codex"):
             if agent in detected and _prompt_yes_no(
-                f"Register Beehaus MCP server with {agent}?",
-                default=False,
+                f"Connect {_AGENT_NAMES[agent]}, so that it can search your old chats?",
+                default=None,
             ):
                 agents_to_register.append(agent)
 
     # Optional Claude Code prompt recall hook (off by default)
     want_recall = bool(args.enable_recall)
-    if not want_recall and interactive:
-        want_recall = _prompt_yes_no("Enable Claude Code prompt recall hook?", default=False)
+    if not want_recall and "claude" in agents_to_register and interactive:
+        want_recall = _prompt_yes_no(
+            "Shall Claude Code also get up to three hints from old chats with every longer question?",
+            default=False,
+        )
 
     beehaus_cmd: list[str] | None = None
     cmd_error: str | None = None
@@ -348,14 +377,14 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         res = register_agent(agent, beehaus_bin=beehaus_cmd)
         if res.get("ok"):
             registered[agent] = {"command": res["command"]}
-            print(f"Registered Beehaus with {agent}.")
+            print(f"{_AGENT_NAMES[agent]} is connected.")
         else:
             err_text = res.get("error") or res.get("stderr")
-            print(f"Could not register with {agent}: {err_text}", file=sys.stderr)
+            print(f"Could not connect {_AGENT_NAMES[agent]}: {err_text}", file=sys.stderr)
 
     if not agents_to_register:
         if beehaus_cmd is not None:
-            print("MCP client configuration snippet for other agents:")
+            print("To connect an agent, paste this into its MCP settings:")
             print(mcp_json_snippet(beehaus_bin=beehaus_cmd))
         else:
             note = cmd_error or (
@@ -379,13 +408,14 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             else:
                 registered["recall_hook"] = hook_receipt
             safe_hook_path = escape_terminal_text(str(hook_receipt["path"]))
-            print(f"Installed Claude Code recall hook in {safe_hook_path}.")
+            print(f"The hints are switched on in {safe_hook_path}.")
 
     cfg["registered"] = registered
     saved = save_config(cfg, cdir)
-    print(f"Saved config to {escape_terminal_text(str(saved))}")
+    print(f"Settings: {_short_path(saved)}")
 
     if not args.no_index:
+        print("Reading. The first time takes a moment.", flush=True)
         try:
             summary = reindex(ddir, cfg)
         except WriterBusyError:
@@ -394,7 +424,12 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            print(f"Indexed {summary['indexed']} file(s).")
+            print(f"Done. {_how_many(summary['indexed'], 'file')} in the index.")
+            print()
+            print('Try it: beehaus search "login problem"')
+            if agents_to_register:
+                print("Or start your agent and ask it about something from last month.")
+                print(f"Another agent? The lines to paste are here: {CONNECT_HELP_URL}")
     return 1 if recall_failed else 0
 
 

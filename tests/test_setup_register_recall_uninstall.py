@@ -58,6 +58,58 @@ class SetupRegisterRecallUninstallTest(unittest.TestCase):
         self.env_patch.stop()
         self.tmp.cleanup()
 
+    def _interactive_setup(self, answers: list[str]) -> tuple[int, str, list[str]]:
+        """Run setup as if a person typed the answers. Returns exit code, output and the questions."""
+        asked: list[str] = []
+        left = list(answers)
+
+        def fake_input(question: str = "") -> str:
+            asked.append(question)
+            if not left:
+                raise EOFError
+            return left.pop(0)
+
+        out = io.StringIO()
+        with (
+            mock.patch("sys.stdin", mock.Mock(isatty=lambda: True)),
+            mock.patch("sys.stdout", out),
+            mock.patch("sys.stderr", io.StringIO()),
+            mock.patch("builtins.input", fake_input),
+        ):
+            code = cli.main(["setup"])
+        return code, out.getvalue(), asked
+
+    def test_interactive_setup_asks_about_found_agents_only_and_says_what_comes_next(self):
+        self._populate_chats_and_project()
+        for extra in (self.fake_home / ".gemini", self.fake_home / ".codex"):
+            if extra.exists():
+                extra.rename(self.base / extra.name)
+        code, out, asked = self._interactive_setup(["", "", "y", "n", "n"])
+        self.assertEqual(code, 0)
+        self.assertEqual(asked[0], "Read Claude Code? 1 chat in ~/.claude/projects [Y/n] ")
+        self.assertEqual(asked[1], "Folder: ")
+        self.assertIn("Connect Claude Code", asked[2])
+        self.assertIn("Connect Codex", asked[3])
+        self.assertIn("hints from old chats", asked[4])
+        self.assertEqual(len(asked), 5)
+        self.assertIn("No new chats from: Codex, Antigravity, Gemini CLI.", out)
+        self.assertIn("Claude Code is connected.", out)
+        self.assertIn("Done. 1 file in the index.", out)
+        self.assertIn('Try it: beehaus search "login problem"', out)
+        self.assertIn(cli.CONNECT_HELP_URL, out)
+        self.assertEqual([s["id"] for s in config.load_config()["sources"]], ["claude-chats"])
+
+    def test_enter_alone_never_connects_an_agent(self):
+        self._populate_chats_and_project()
+        code, out, asked = self._interactive_setup([])  # every question ends without an answer
+        self.assertEqual(code, 0)
+        self.assertNotIn("is connected", out)
+        self.assertFalse(self.agent_log.exists(), "no agent command may run without a clear yes")
+        with mock.patch("builtins.input", side_effect=["", "", "maybe", "y"]) as typed:
+            self.assertTrue(cli._prompt_yes_no("Connect it?", default=None))
+        self.assertEqual(typed.call_count, 4)
+        self.assertEqual(typed.call_args.args[0], "Connect it? [y/n] ")
+
     def _populate_chats_and_project(self) -> Path:
         claude_dir = self.fake_home / ".claude" / "projects" / "-workspace-alpha"
         claude_dir.mkdir(parents=True)
