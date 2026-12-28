@@ -112,7 +112,7 @@ class SetupRegisterRecallUninstallTest(unittest.TestCase):
         self.assertIn("No new chats from: Codex, Antigravity, Gemini CLI.", out)
         self.assertIn("Claude Code is connected.", out)
         self.assertIn("Done. 1 file in the index.", out)
-        self.assertIn('Try it: beehaus search "a word from an old chat"', out)
+        self.assertIn('Try it: beehaus search "fix"', out)
         self.assertIn(cli.CONNECT_HELP_URL, out)
         self.assertEqual([s["id"] for s in config.load_config()["sources"]], ["claude-chats"])
 
