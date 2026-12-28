@@ -4,7 +4,7 @@
 
 It's in a chat from October. Your coding agent can't see that chat, so it asks you again, or breaks the same thing again. Beehaus lets it look.
 
-It is a search index over your old chats with Claude Code, Codex, Antigravity and Gemini CLI, plus the notes in any folder you pick. Your agent uses it through MCP. You can use it in the terminal.
+It is a search index over your old chats with Claude Code, Codex, Antigravity and Gemini CLI, plus the notes in any folder you pick. Your agent uses it as a local MCP server. You can use it in the terminal.
 
 [Install](#install) · [How it works](#how-it-works) · [The machine](#the-machine) · [Why it's built like this](#why-its-built-like-this) · [Tools](#what-can-my-agent-do-with-it) · [Forget](#make-it-forget)
 
@@ -16,8 +16,8 @@ curl -fsSL https://beehaus.dev/install.sh | sh
 
 It needs Python 3.9 or newer, which most Linux systems and Macs with developer tools have. The script writes to `~/.local` and nowhere else, and never asks for your password. You can read it first: [install.sh](install.sh). Then it starts `beehaus setup`. Run the same line again to update.
 
-- With uv: `uv tool install git+https://github.com/iterbase-eu/beehaus`, then `beehaus setup`.
-- With pipx: `pipx install git+https://github.com/iterbase-eu/beehaus`, then `beehaus setup`.
+- With uv: `uv tool install beehaus`, then `beehaus setup`.
+- With pipx: `pipx install beehaus`, then `beehaus setup`.
 
 `setup` shows you what it found and asks before it adds anything. It can connect Claude Code and Codex for you. For other agents, the lines to paste are in [docs/REFERENCE.md](docs/REFERENCE.md#connect-another-mcp-agent). After that, ask your agent about something from last month.
 
