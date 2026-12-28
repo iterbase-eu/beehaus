@@ -407,7 +407,7 @@ class SetupAndPathTest(InstallCase):
         done = self.beehaus("uninstall", "--yes")
         self.assertEqual(done.returncode, 1)
         self.assertIn("other files are in it", done.stderr)
-        self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], sorted([other, mine]))
+        self.assertEqual(sorted(path for path in self.home.rglob("*") if path.is_file()), sorted([other, mine]))
 
     def test_uninstall_leaves_a_command_that_is_not_ours(self) -> None:
         self.install(*self.release())
