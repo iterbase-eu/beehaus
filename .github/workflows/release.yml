@@ -1,0 +1,45 @@
+# A tag like v1.1.0 publishes a release. GitHub builds the archive from the tagged code,
+# and it must have exactly the SHA-256 that install.sh expects.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run unit tests
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/home" "$tmp/config" "$tmp/data"
+          HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
+            python3 -m unittest discover -s tests
+
+      - name: Build the archive and compare it with install.sh
+        run: |
+          test "v$(sed -n 's/^version=//p' install.sh)" = "$GITHUB_REF_NAME"
+          python3 tools/make_release.py dist
+          git diff --exit-code install.sh
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" "dist/beehaus-$version.tar.gz" --verify-tag --title "Beehaus $version" --notes-file notes.md

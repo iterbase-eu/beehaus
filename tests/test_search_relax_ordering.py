@@ -557,6 +557,18 @@ class SearchRelaxOrderingTest(unittest.TestCase):
         self.assertEqual(len(res_plur["results"]), 1)
         self.assertEqual(re.findall(r"\[\[([^\]]+)\]\]", res_plur["results"][0]["snippet"]), ["docker", "containers"])
 
+    def test_one_word_left_answers_in_a_small_index(self):
+        fx = self.fixture({"a": "the login on the shop is broken", "b": "alpha bravo"})
+        self.answer(self.run_search(fx, "login zzzabsent"), 2, '"login"', ["a"])
+
+    def test_one_frequent_word_left_stays_without_answer(self):
+        frequent = search.RELAX_LONE_MAX_CHUNKS + 1
+        texts = {f"a{i}": f"login number{i}" for i in range(frequent)}
+        texts.update({f"b{i}": f"alpha number{i}" for i in range(2 * frequent)})
+        fx = self.fixture(texts)
+        self.assertEqual(self.run_search(fx, "login zzzabsent")["results"], [])
+        self.assertEqual(self.run_search(fx, "login")["rung"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
