@@ -19,7 +19,7 @@ beehaus setup
 
 `pipx install` with the same address works too.
 
-`setup` shows you what it found and asks before it adds anything. It can connect Claude Code and Codex for you. For other agents it prints the lines to paste. After that, ask your agent about something from last month.
+`setup` shows you what it found and asks before it adds anything. It can connect Claude Code and Codex for you. For other agents, the lines to paste are in [docs/REFERENCE.md](docs/REFERENCE.md#connect-another-mcp-agent). After that, ask your agent about something from last month.
 
 ## How it works
 
@@ -31,7 +31,7 @@ beehaus setup
 4. **Your agent asks.** It sends a question through MCP. Beehaus looks up where the words meet and sends back the best passages, with the date and the place. On our 793 chats that takes about 10 milliseconds.
 5. **Your agent reads on.** Every hit knows its line, so the agent opens the chat right there and not from the top.
 
-Nothing runs in the background. Beehaus starts with your agent and stops with it.
+Nothing keeps running in the background. Beehaus starts with your agent and stops with it.
 
 ### How does my agent know?
 
@@ -43,7 +43,7 @@ Claude Code can get hints as well: with every longer question, up to three old c
 
 ## The machine
 
-That was the story. This is how it's built, exactly. The rows below are real: they come from the program, run on three invented chats.
+That was the story. This is how it's built. The rows below come from the program, run on three invented chats. We left some columns out and made the dates readable.
 
 ### The database
 
@@ -59,9 +59,9 @@ Everything is in one SQLite file, `~/.local/share/beehaus/index.db`. Only you ca
 | 2 | `-shop/login.jsonl` | People are logged out after paying. The staging password is [removed: SECRET] by the way. | 14 October |
 | 3 | `-shop/cart.jsonl` | The cart on the shop is empty after a deploy. | 22 June |
 
-**`chunks`**: the passages. A chat can be a book, and a hit should be a page. So every text is cut into passages of at most 3,500 characters. They overlap by 400, so that no sentence gets lost at a cut. The cut is made at a heading or an empty line if there is one.
+**`chunks`**: the passages. A chat can be a book, and a hit should be a page. So every text is cut into passages of at most 3,500 characters. They overlap by up to 400, so that no sentence gets lost at a cut. The cut is made at an empty line if there is one, in Markdown notes also at a heading.
 
-<img src="docs/passages.webp" alt="A long strip of paper, cut into three passages. The last 400 characters of one are also the first of the next.">
+<img src="docs/passages.webp" alt="A long strip of paper, cut into three passages. Up to 400 characters at the end of one are also the start of the next.">
 
 | id | document | lines | text |
 | --- | --- | --- | --- |
@@ -92,14 +92,14 @@ No passage has all of those words. So the question goes down a staircase and dro
 
 | Step | What is dropped | Here |
 | --- | --- | --- |
-| 0 | Nothing. All words, in one passage | 0 passages |
-| 1 | Small words, and words that more than half of all passages have | how, did, we, the, on |
+| 0 | Nothing. All words, in one passage, or split between title and passage | 0 passages |
+| 1 | Small words, and words that more than half of all passages have (from 20 passages on) | how, did, we, the, on |
 | 2 | Words that are nowhere | fix |
 | | | **login, cookie, shop: 1 passage, 14 October** |
 | 3 | If you wrote `OR`: one word of each group is enough | |
 | 4 | Endings: `containers` finds `container` | |
 | 5 | All but the ten rarest words | |
-| 6 to 10 | One word may be missing, then two, never more than half | |
+| 6 to 10 | One word may be missing, then two, at most five. Never more than half, unless a name like `E0308` is in the question | |
 | 11 | If you wrote `OR`: any of the words will do | |
 
 Steps that make no sense for a question are skipped. Names such as `tool_helper` or `E0308` are kept longest, because they say most. The answer tells your agent which step it was, so it knows a sure hit from a loose one. If nothing fits on any step, it says so and makes nothing up.
@@ -191,11 +191,11 @@ Measured on 27 December 2026 on a Linux virtual machine, one processor core, Pyt
 
 **So what does the AI do?** There isn't any. It calls no model and writes no summaries. Your words go in and the same words come out. A summary is written before anybody knows the question, so the part you need later is the part it leaves out.
 
-**Why one SQLite file and no server?** A server has to run, be updated and be protected. A search needs 10 milliseconds and a file. SQLite comes with Python, and full-text search comes with SQLite. You can copy the file, look into it, or delete it.
+**Why one SQLite file and no server?** A server has to run, be updated and be protected. A search needs 10 milliseconds and a file. SQLite comes with Python, and nearly every Python has its full-text search. You can copy the file, look into it, or delete it.
 
 **Why no packages?** This program reads all your chats. Every package it pulled in could do that too, today or after its next update. So it's Python's standard library and nothing else.
 
-**What about the API key I pasted in March?** Anything that looks like a key or a password is cut out before the text is stored. It knows the key formats of about 40 services and the many ways people write a password next to its name. That catches the usual forms, not every one, so don't treat the index as a safe. [docs/SAFETY.md](docs/SAFETY.md) says what is covered and [what is not](docs/SAFETY.md#known-limits). Every statement in there has a test.
+**What about the API key I pasted in March?** Anything that looks like a key or a password is cut out before the text is stored. It knows the key formats of about 40 services and the many ways people write a password next to its name. That catches the usual forms, not every one, so don't treat the index as a safe. [docs/SAFETY.md](docs/SAFETY.md) says what is covered and [what is not](docs/SAFETY.md#known-limits). Every safety statement in there has a test.
 
 **Can a web page in an old chat trick my agent?** It could try. That's why everything comes back as a quote, and why `read` is so strict. No tool can promise that an agent never falls for something, but yours can tell a quote from your orders.
 

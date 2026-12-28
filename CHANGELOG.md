@@ -9,6 +9,8 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 - `beehaus setup` asks only about agents that have chats here, in plain words, and ends with what to do next. It never connects an agent without a typed yes.
 - The README explains [the machine](README.md#the-machine): the database, the search steps, the ranking, and why there are no vectors.
 - Connecting Claude Code or Codex in `beehaus setup` also adds a short Beehaus note to `CLAUDE.md` or `AGENTS.md` (shown first, skipped with `--no-note`, and removed cleanly by `beehaus uninstall`), and the MCP `search` tool description says when to use it.
+- The search finds `container` when you ask for `containers`, and the other way round, even if the word you typed is nowhere in the index.
+- README and docs corrected in a dozen places after checking every statement against the code.
 
 ## 1.0.0
 

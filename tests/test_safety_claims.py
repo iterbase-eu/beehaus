@@ -262,7 +262,7 @@ class SafetyClaimsTest(unittest.TestCase):
             "remembered skips incomplete: invalid UTF-8 filenames, names with `<`, `>`, control, "
             "line-separator, or text-direction characters, documents over 5 MiB and chats over "
             "512 MiB skipped by size before opening, binary files with NUL bytes, unreadable files, "
-            "named pipes, sockets, broken JSON, and files that exceed the per-file time limit of "
+            "named pipes, sockets, broken chat JSON, and files that exceed the per-file time limit of "
             "5 seconds plus 1 second per MB, capped at 120 seconds."
         )
         self._assert_in_safety_doc(

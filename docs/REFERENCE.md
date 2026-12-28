@@ -63,7 +63,7 @@ Read a line window from an indexed file through the file, policy, hash, and secr
 - `path` (required): Absolute path of the indexed file.
 - `--offset N`: 1-based first line number (default `1`).
 - `--limit-lines N`: Maximum lines to return (default `200`, max `2000`).
-- `--json`: Print raw JSON output.
+- `--json`: Print raw JSON output. If a chat grew after it was indexed, it also says `appended: true`.
 
 ### `beehaus status`
 
@@ -124,7 +124,7 @@ Read a line window from a path returned by `search` or `timeline` in the same se
 | `offset` | integer | no | 1 to 10000000, default `1` | 1-based first line number. |
 | `limit_lines` | integer | no | 1 to 2000, default `200` | Maximum lines to return. |
 
-Returns `path`, `kind`, `offset`, `limit_lines`, `returned_lines`, `total_lines`, `has_more`, `content`, `content_kind`, and `line_basis` (plus `appended: true` when a chat transcript grew after indexing). Refusals return an MCP tool error with a short code such as `NOT_GRANTED`, `PATH_TRAVERSAL`, `DENIED_NAME`, `OUTSIDE_ROOTS`, `SYMLINK_REJECTED`, `FORGOTTEN`, `CONTENT_CHANGED`, `FILE_CHANGED`, `FILE_TOO_LARGE`, `BINARY_FILE`, `READ_TIMEOUT`, `NOT_FOUND`, `NOT_A_FILE`, `NOT_INDEXED`, `NO_INDEX`, `POLICY_DENIED`, `INVALID_PATH`, `NOT_ABSOLUTE`, or `UNREADABLE`.
+Returns `path`, `kind`, `offset`, `limit_lines`, `returned_lines`, `total_lines`, `has_more`, `content`, `content_kind`, and `line_basis`. Refusals return an MCP tool error with a short code such as `NOT_GRANTED`, `PATH_TRAVERSAL`, `DENIED_NAME`, `OUTSIDE_ROOTS`, `SYMLINK_REJECTED`, `FORGOTTEN`, `CONTENT_CHANGED`, `FILE_CHANGED`, `FILE_TOO_LARGE`, `BINARY_FILE`, `READ_TIMEOUT`, `NOT_FOUND`, `NOT_A_FILE`, `NOT_INDEXED`, `NO_INDEX`, `POLICY_DENIED`, `INVALID_PATH`, `NOT_ABSOLUTE`, or `UNREADABLE`.
 
 ### `timeline`
 
@@ -188,7 +188,7 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
 }
 ```
 
-When you run `beehaus setup` without `--register`, it prints this snippet with your installed `beehaus` path already filled in. The server speaks JSON-RPC 2.0 over stdio, one message per line, and requires no environment variables or network access.
+When you run `beehaus setup` without connecting an agent, it prints this snippet with your installed `beehaus` path already filled in. The server speaks JSON-RPC 2.0 over stdio, one message per line, and requires no environment variables or network access.
 
 So the agent remembers to use Beehaus in a long chat, paste this note into its file for standing instructions (for Antigravity and Gemini CLI, `~/.gemini/GEMINI.md`):
 
