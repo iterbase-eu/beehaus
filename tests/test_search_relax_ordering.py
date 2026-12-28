@@ -509,6 +509,54 @@ class SearchRelaxOrderingTest(unittest.TestCase):
                 {str(paths["canonical"]), str(paths["distinct_two"]), str(paths["distinct_three"])},
             )
 
+    def test_plural_query_finds_singular_only_index_on_rung_4(self):
+        fx = self.fixture({"a": "the docker container crashed"})
+        self.answer(self.run_search(fx, "containers"), 4, '"container" *', ["a"])
+        self.answer(self.run_search(fx, "docker containers"), 4, '"docker" * AND "container" *', ["a"])
+
+    def test_singular_query_finds_plural_only_index_on_rung_4(self):
+        fx = self.fixture({"a": "the docker containers crashed"})
+        self.answer(self.run_search(fx, "container"), 4, '"container" *', ["a"])
+        self.answer(self.run_search(fx, "docker container"), 4, '"docker" * AND "container" *', ["a"])
+
+    def test_other_ending_stays_in_step_3_or_group(self):
+        fx = self.fixture({"a": "beryl xeon tower", "b": "the docker container crashed"})
+        tokens = re.findall(r"\w+", "beryl containers OR xeon tower")
+        plan = dict(search._relaxed_rungs(self.connect(fx[0]), tokens, quoted(tokens)))
+        self.assertEqual(plan.get(3), '"beryl" AND ("containers" OR "xeon") AND "tower"')
+        self.answer(
+            self.run_search(fx, "beryl containers OR xeon tower"),
+            3,
+            '"beryl" AND ("containers" OR "xeon") AND "tower"',
+            ["a"],
+        )
+
+    def test_step_2_drops_only_truly_absent_word_and_matches_on_step_4(self):
+        fx = self.fixture({"a": "the docker container crashed"})
+        tokens = re.findall(r"\w+", "zzzabsent docker containers")
+        plan = dict(search._relaxed_rungs(self.connect(fx[0]), tokens, quoted(tokens)))
+        self.assertEqual(plan.get(2), '"docker" AND "containers"')
+        self.assertEqual(plan.get(4), '"docker" * AND "container" *')
+        self.answer(
+            self.run_search(fx, "zzzabsent docker containers"),
+            4,
+            '"docker" * AND "container" *',
+            ["a"],
+        )
+
+    def test_snippet_highlights_matched_words_on_step_4(self):
+        fx_sing = self.fixture({"a": "the docker container crashed"})
+        res_sing = self.run_search(fx_sing, "zzzabsent docker containers")
+        self.assertEqual(res_sing["rung"], 4)
+        self.assertEqual(len(res_sing["results"]), 1)
+        self.assertEqual(re.findall(r"\[\[([^\]]+)\]\]", res_sing["results"][0]["snippet"]), ["docker", "container"])
+
+        fx_plur = self.fixture({"a": "the docker containers crashed"})
+        res_plur = self.run_search(fx_plur, "docker container")
+        self.assertEqual(res_plur["rung"], 4)
+        self.assertEqual(len(res_plur["results"]), 1)
+        self.assertEqual(re.findall(r"\[\[([^\]]+)\]\]", res_plur["results"][0]["snippet"]), ["docker", "containers"])
+
 
 if __name__ == "__main__":
     unittest.main()

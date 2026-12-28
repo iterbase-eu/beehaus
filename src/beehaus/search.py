@@ -318,12 +318,16 @@ def _is_anchor(token: str) -> bool:
     return _shape(token) == "ident" and len(token) >= 3 and not re.fullmatch(r"\d+[A-Za-z]{1,4}", token)
 
 
-def _inflect(token: str) -> str:
+def _inflect_base(token: str) -> str | None:
     if not token.isalpha() or len(token) < 6:
-        return _phrase(token)
+        return None
     lowered = token.lower()
-    base = token[:-1] if lowered.endswith("s") and not lowered.endswith(("ss", "us", "is")) else token
-    return _phrase(base) + " *"
+    return token[:-1] if lowered.endswith("s") and not lowered.endswith(("ss", "us", "is")) else token
+
+
+def _inflect(token: str) -> str:
+    base = _inflect_base(token)
+    return _phrase(token) if base is None else _phrase(base) + " *"
 
 
 def _at_least(tokens: list[str], k: int) -> str | None:
@@ -400,9 +404,31 @@ def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> lis
             token: (min(found.get(term, 0) for term in _fold(token)) if token.isascii() else None)
             for token in content
         }
+        inflect_bases = {
+            token: base.lower()
+            for token in content
+            if df[token] == 0 and (base := _inflect_base(token)) is not None
+        }
+        if inflect_bases:
+            bases = sorted(set(inflect_bases.values()))
+            prefix_sql = " UNION ALL ".join(
+                "SELECT ?, sum(doc) FROM temp.bh_vocab WHERE term >= ? AND term < ?" for _ in bases
+            )
+            prefix_params: list[str] = []
+            for base in bases:
+                prefix_params.extend((base, base, base[:-1] + chr(ord(base[-1]) + 1)))
+            inflected_df = {
+                base: min(doc, n_chunks)
+                for base, doc in db.execute(prefix_sql, prefix_params)
+                if doc
+            }
+        else:
+            inflected_df = {}
     except sqlite3.Error:
         n_chunks = 1
         df = {token: None for token in content}
+        inflect_bases = {}
+        inflected_df = {}
 
     common = [
         token
@@ -411,6 +437,9 @@ def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> lis
     ]
     filler += common
     content = [token for token in content if token not in common]
+    for token, base in inflect_bases.items():
+        if base in inflected_df:
+            df[token] = inflected_df[base]
     present = [token for token in content if df[token] != 0]
     absent = [token for token in content if df[token] == 0]
 
