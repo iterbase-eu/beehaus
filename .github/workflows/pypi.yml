@@ -1,0 +1,79 @@
+# Puts a release on PyPI. Start it by hand when the release is on GitHub:
+#   gh workflow run pypi.yml -f tag=v1.1.0
+# PyPI knows this file by its name (trusted publishing), so there is no password to keep.
+name: PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release, like v1.1.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Point the links and pictures of the README at GitHub
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+
+          repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["TAG"]
+          page = f"https://github.com/{repo}/blob/{tag}/"
+          picture = f"https://raw.githubusercontent.com/{repo}/{tag}/"
+          with open("README.md", encoding="utf-8") as f:
+              text = f.read()
+          text = re.sub(r'<img src="(?!https?:)', f'<img src="{picture}', text)
+          text = text.replace("](#", f"]({page}README.md#")
+          text = re.sub(r"\]\((?!https?:)", f"]({page}", text)
+          with open("README.md", "w", encoding="utf-8") as f:
+              f.write(text)
+          PY
+
+      - name: Build it, install it and ask for its version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 -m pip install build==1.6.1
+          python3 -m build
+          python3 -m venv "$RUNNER_TEMP/try"
+          "$RUNNER_TEMP/try/bin/pip" install --no-deps dist/*.whl
+          test "$("$RUNNER_TEMP/try/bin/beehaus" --version)" = "beehaus ${TAG#v}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/beehaus/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
