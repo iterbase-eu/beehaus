@@ -54,8 +54,6 @@ RELAX_MAX_CANDIDATES = 24
 # A word counts as too common when more than half of all passages have it. In a small index that
 # would be nearly every word, so the rule starts at this many passages.
 RELAX_COMMON_MIN_CHUNKS = 20
-# If only one word of a question is in the index, it must be a rare one: in 1 of 200 passages, or in this many.
-RELAX_LONE_MAX_CHUNKS = 20
 RELAX_WEIGHT = {
     "ident": 0.1353352832366127,
     "number": 0.36787944117144233,
@@ -465,7 +463,7 @@ def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> lis
         and len(present) == 1
         and not (
             _is_anchor(present[0])
-            or (df[present[0]] is not None and df[present[0]] <= max(RELAX_LONE_MAX_CHUNKS, n_chunks // 200))
+            or (df[present[0]] is not None and df[present[0]] * 200 <= n_chunks)
         )
     )
     if not lone:

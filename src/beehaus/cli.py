@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import sys
 import unicodedata
 from pathlib import Path
@@ -229,6 +230,21 @@ def _short_path(path: str | Path) -> str:
         if text.startswith(home + os.sep):
             text = "~" + text[len(home) :]
     return escape_terminal_text(text)
+
+
+# Ordinary questions for the last line of setup. It shows the first one that finds something.
+_FIRST_QUESTIONS = ("login problem", "test fails", "database error", "error", "login", "test", "fix")
+
+
+def _first_question(database: Path, cfg: dict[str, Any]) -> str:
+    """Return a question that has an answer in this index, so that the first try is not in vain."""
+    for question in _FIRST_QUESTIONS:
+        try:
+            if internal_search(database, {"query": question, "limit": 1}, cfg)["results"]:
+                return question
+        except (ValueError, OSError, sqlite3.Error):
+            break
+    return "a word from an old chat"
 
 
 def _command_to_type() -> str:
@@ -547,7 +563,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         else:
             print(f"Done. {_how_many(summary['indexed'], 'file')} in the index.")
             print()
-            print(f'Try it: {_command_to_type()} search "login problem"')
+            print(f'Try it: {_command_to_type()} search "{_first_question(ddir / "index.db", cfg)}"')
             if agents_to_register:
                 print("Or start your agent and ask it about something from last month.")
                 print(f"Another agent? The lines to paste are here: {CONNECT_HELP_URL}")

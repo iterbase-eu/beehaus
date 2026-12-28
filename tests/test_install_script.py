@@ -372,7 +372,7 @@ class SetupAndPathTest(InstallCase):
         self.assertEqual(code, 0, screen)
         before_setup = screen[: screen.index("Read Claude Code?")].splitlines()
         self.assertLessEqual(len([line for line in before_setup if line]), 5, before_setup)
-        self.assertIn('Try it: ~/.local/bin/beehaus search "login problem"', screen)
+        self.assertIn('Try it: ~/.local/bin/beehaus search "a word from an old chat"', screen)
         self.assertIn("run this line once and open a new terminal. Your agents do not need it.", screen)
 
         args = log.read_text(encoding="utf-8").splitlines()

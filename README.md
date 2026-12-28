@@ -104,6 +104,8 @@ No passage has all of those words. So the question goes down a staircase and dro
 
 Steps that make no sense for a question are skipped. Names such as `tool_helper` or `E0308` are kept longest, because they say most. The answer tells your agent which step it was, so it knows a sure hit from a loose one. If nothing fits on any step, it says so and makes nothing up.
 
+If only one word of a question is in the index, and it is an everyday word, Beehaus finds nothing on purpose. That would be a guess and not an answer.
+
 Does that matter? The private search that Beehaus was made from has the same staircase, and it counts. Last week our own agents asked it 3,065 questions:
 
 | Answer found | Questions | Share |

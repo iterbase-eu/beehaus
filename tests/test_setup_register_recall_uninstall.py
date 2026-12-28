@@ -58,6 +58,23 @@ class SetupRegisterRecallUninstallTest(unittest.TestCase):
         self.env_patch.stop()
         self.tmp.cleanup()
 
+    def test_setup_ends_with_a_question_that_finds_something(self):
+        for text, question in (
+            ("the login on the shop is a problem", "login problem"),
+            ("one test fails since Monday", "test fails"),
+            ("an error in the build", "error"),
+            ("alpha bravo", "a word from an old chat"),
+        ):
+            with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp).resolve() / "notes"
+                folder.mkdir()
+                (folder / "note.md").write_text(text + "\n", encoding="utf-8")
+                cfg = config.default_config(
+                    [{"id": "notes", "root": str(folder), "kind": "doc", "visibility": "local"}]
+                )
+                writer.reindex(Path(tmp) / "db", cfg)
+                self.assertEqual(cli._first_question(Path(tmp) / "db" / "index.db", cfg), question)
+
     def _interactive_setup(self, answers: list[str]) -> tuple[int, str, list[str]]:
         """Run setup as if a person typed the answers. Returns exit code, output and the questions."""
         asked: list[str] = []
@@ -95,7 +112,7 @@ class SetupRegisterRecallUninstallTest(unittest.TestCase):
         self.assertIn("No new chats from: Codex, Antigravity, Gemini CLI.", out)
         self.assertIn("Claude Code is connected.", out)
         self.assertIn("Done. 1 file in the index.", out)
-        self.assertIn('Try it: beehaus search "login problem"', out)
+        self.assertIn('Try it: beehaus search "a word from an old chat"', out)
         self.assertIn(cli.CONNECT_HELP_URL, out)
         self.assertEqual([s["id"] for s in config.load_config()["sources"]], ["claude-chats"])
 
