@@ -2,8 +2,11 @@
 
 All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are documented in this file.
 
-## Unreleased
+## 1.1.0
 
+- One line installs Beehaus on macOS and Linux, without uv or pipx: `curl -fsSL https://beehaus.dev/install.sh | sh`. Run it again to update.
+- `beehaus uninstall` also removes the program if that script installed it.
+- Works with Python 3.9, the version that comes with Apple's developer tools.
 - `beehaus --version`.
 - A question in a whole sentence now also finds something when there are only a few chats in the index.
 - `beehaus setup` asks only about agents that have chats here, in plain words, and ends with what to do next. It never connects an agent without a typed yes.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import LAUNCHER_ARG_PREFIX, __version__, sanitize_sys_path, set_launcher_path
+from . import LAUNCHER_ARG_PREFIX, __version__, get_launcher_path, sanitize_sys_path, set_launcher_path
 
 sanitize_sys_path()
 
@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import shlex
+import shutil
 import sys
 import unicodedata
 from pathlib import Path
@@ -34,6 +35,7 @@ from .config import (
     validate_project_folder,
 )
 from .guards import GuardError, read_guarded
+from .installed import remove_script_install, script_install
 from .mcp_server import run_stdio_server
 from .policy import forget_path, forget_path_detailed, unforget_path
 from .recall import run_recall
@@ -227,6 +229,17 @@ def _short_path(path: str | Path) -> str:
         if text.startswith(home + os.sep):
             text = "~" + text[len(home) :]
     return escape_terminal_text(text)
+
+
+def _command_to_type() -> str:
+    """Return what a person can type to start Beehaus, also when its folder is not in PATH yet."""
+    launcher = get_launcher_path()
+    if launcher is None or shutil.which("beehaus"):
+        return "beehaus"
+    home = f"{home_dir()}{os.sep}"
+    if launcher.startswith(home):
+        return "~/" + shlex.quote(launcher[len(home) :])
+    return shlex.quote(launcher)
 
 
 def _print_indented_note() -> None:
@@ -534,7 +547,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         else:
             print(f"Done. {_how_many(summary['indexed'], 'file')} in the index.")
             print()
-            print('Try it: beehaus search "login problem"')
+            print(f'Try it: {_command_to_type()} search "login problem"')
             if agents_to_register:
                 print("Or start your agent and ask it about something from last month.")
                 print(f"Another agent? The lines to paste are here: {CONNECT_HELP_URL}")
@@ -905,6 +918,11 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
         plan.append(f"Remove config folder {escape_terminal_text(str(cdir))}")
     if ddir.exists():
         plan.append(f"Remove data folder {escape_terminal_text(str(ddir))}")
+    program = script_install()
+    if program is not None:
+        plan.append(f"Remove program folder {escape_terminal_text(program['app'])}")
+        if program["launcher"]:
+            plan.append(f"Remove command {escape_terminal_text(program['launcher'])}")
 
     if not plan:
         print("Nothing to remove.")
@@ -1001,6 +1019,11 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
                 f"Left {safe_dir} in place because other files are present: {safe_rem}",
                 file=sys.stderr,
             )
+        problems = remove_script_install(program) if program is not None else []
+        for problem in problems:
+            print(f"Could not remove {escape_terminal_text(problem)}", file=sys.stderr)
+        if problems and not failures:
+            return 1
         if failures:
             print("Beehaus removed its own files, but one or more external registrations failed.", file=sys.stderr)
             return 1

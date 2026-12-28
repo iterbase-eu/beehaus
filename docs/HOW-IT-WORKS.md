@@ -20,8 +20,9 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 
 - `config.py`: settings, folders and their rights.
 - `register.py`: connects Claude Code and Codex, writes and removes the note in their standing orders and the recall hook, and undoes it.
+- `installed.py`: takes the program away again if `install.sh` put it there.
 - `recall.py`: the optional hints for Claude Code, at most three, in at most two seconds.
-- `bin/beehaus`: starts Python so that nothing from the current folder can slip into it.
+- `bin/beehaus`: starts Python so that nothing from the current folder can slip into it. `bin/launcher.sh` does the same after an installation with `install.sh`.
 
 ## If you change something
 

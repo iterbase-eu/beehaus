@@ -41,6 +41,11 @@ class EndToEndVenvTest(unittest.TestCase):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+            if not beehaus_bin.is_file():
+                # Apple's Python 3.9 brings an old setuptools that reports success but installs an empty package
+                newer = [str(venv_python), "-m", "pip", "install", "setuptools>=77.0.0"]
+                for step in (newer, install_cmd):
+                    subprocess.check_call(step, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.assertTrue(beehaus_bin.is_file(), f"missing console script at {beehaus_bin}")
 
             # Invented chats for all four agents + one project folder

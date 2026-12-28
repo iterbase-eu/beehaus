@@ -1,5 +1,5 @@
 include LICENSE NOTICE README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
-include bin/beehaus
+include install.sh bin/beehaus bin/launcher.sh tools/make_release.py
 recursive-include docs *
 recursive-include tests *.py *.sh
 global-exclude __pycache__ *.py[cod]

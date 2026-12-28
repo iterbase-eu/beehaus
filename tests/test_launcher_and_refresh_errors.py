@@ -48,6 +48,11 @@ def _install_into_venv(venv_dir: Path) -> tuple[Path, Path]:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+    if not beehaus_bin.is_file():
+        # Apple's Python 3.9 brings an old setuptools that reports success but installs an empty package
+        newer = [str(venv_python), "-m", "pip", "install", "setuptools>=77.0.0"]
+        for step in (newer, cmd):
+            subprocess.check_call(step, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return venv_python, beehaus_bin
 
 

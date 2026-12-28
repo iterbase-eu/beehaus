@@ -49,6 +49,7 @@ Every safety statement below is checked by a test in `tests/test_safety_claims.p
 
 - Beehaus never trusts the current working directory or `PYTHONPATH`: the installed `beehaus` command starts Python in isolated mode (`-I`) so `PYTHONPATH` and a `sitecustomize.py` in a project do nothing, startup strips the empty entry and untrusted working directory from `sys.path`, and child refresh processes run with the private data folder as working directory and `PYTHONSAFEPATH=1`.
 - Beehaus never registers itself with an AI agent without explicit consent (`--register` or a yes answer during setup).
+- The command that `install.sh` writes also starts Python with `-I`, ignores relative `PATH` folders, and never starts `/usr/bin/python3` on a Mac without developer tools.
 - Beehaus never writes a missing command into an agent's settings: the launcher passes its own absolute path as a hidden first argument (no environment variable) and uses a neighbour Python only when the Beehaus package is installed there, and `setup` verifies the command before registering it.
 - Beehaus never registers a Beehaus program located inside a `uv` or `pipx` cache folder: `setup` (when registering an agent or enabling recall) and `register` refuse ephemeral cache paths and tell you to install Beehaus first with `uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`.
 - Beehaus skips odd, oversized, or failing files without stopping a refresh or marking remembered skips incomplete: invalid UTF-8 filenames, names with `<`, `>`, control, line-separator, or text-direction characters, documents over 5 MiB and chats over 512 MiB skipped by size before opening, binary files with NUL bytes, unreadable files, named pipes, sockets, broken chat JSON, and files that exceed the per-file time limit of 5 seconds plus 1 second per MB, capped at 120 seconds.
@@ -56,6 +57,14 @@ Every safety statement below is checked by a test in `tests/test_safety_claims.p
 - If a background refresh fails, the next `status` and the next search answer report it in one sentence.
 - `beehaus serve` safely decodes broken UTF-8 bytes, rejects messages over 4 MB, returns a JSON-RPC parse error on deeply nested JSON without exiting, and escapes special characters (`#`, `?`, `%`, spaces) in SQLite database paths.
 - Indexing and `read` share one UTF-32/UTF-16 BOM and UTF-8 decoder, enforce the same unswallowable per-file time limit (5 seconds plus 1 second per MB, capped at 120 seconds, so ordinary 30 MB chats are indexed and readable) and 5 MiB whole-document size limit on `read`, and stop with exit code 2 (or an MCP tool error) when `config.json` is broken.
+
+## Installation script
+
+- `install.sh` runs nothing before its last line, so a download that stops halfway changes nothing.
+- `install.sh` compares the SHA-256 of the downloaded archive with the one written in the script before it writes anything, and changes nothing if they differ.
+- `install.sh` never uses `sudo`, never deletes a folder with its contents, never edits shell settings, and writes only to `$XDG_DATA_HOME/beehaus-app` (default `~/.local/share/beehaus-app`) and `~/.local/bin/beehaus`.
+- `install.sh` leaves a `beehaus` command that it did not write untouched, and switches its own command to a new version only after all files of that version are in place. On Ctrl+C or an error before that, it takes back what it wrote.
+- After an installation with `install.sh`, `beehaus uninstall` removes the program files one by one from the list that the script kept, then the command and the folders that are empty, and leaves every other file.
 
 ## Known limits
 

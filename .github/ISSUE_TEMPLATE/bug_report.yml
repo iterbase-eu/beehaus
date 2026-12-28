@@ -29,6 +29,6 @@ body:
     attributes:
       label: Environment
       description: OS, Python version, and Beehaus version.
-      placeholder: "Ubuntu 24.04 / macOS 15, Python 3.12, Beehaus 1.0.0"
+      placeholder: "Ubuntu 24.04 / macOS 15, Python 3.12, Beehaus 1.1.0"
     validations:
       required: true

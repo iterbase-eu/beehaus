@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 LAUNCHER_ARG_PREFIX = "--_beehaus-launcher="
 _LAUNCHER_PATH: str | None = None
 

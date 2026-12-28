@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "beehaus"
-version = "1.0.0"
+version = "1.1.0"
 description = "Lets your coding agent search your old chats. Runs only on your computer, with no network code."
 readme = "README.md"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ license-files = ["LICENSE", "NOTICE"]
 authors = [
     { name = "Beehaus", email = "hello@beehaus.dev" },
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 dependencies = []
 keywords = [
     "mcp",
@@ -34,11 +34,13 @@ classifiers = [
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development",
     "Topic :: Text Processing :: Indexing",
 ]

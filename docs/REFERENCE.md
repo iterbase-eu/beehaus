@@ -2,6 +2,13 @@
 
 Complete reference for Beehaus CLI commands, MCP tools, file locations, and manual agent setup.
 
+## Install script
+
+`curl -fsSL https://beehaus.dev/install.sh | sh` installs or updates Beehaus for one user and starts `beehaus setup`. If Beehaus is already configured, an update leaves `setup` out. These variables change what it does:
+
+- `BEEHAUS_NO_SETUP=1`: Install only and print the command for `setup`. In a pipe, write it before `sh`: `curl -fsSL https://beehaus.dev/install.sh | BEEHAUS_NO_SETUP=1 sh`.
+- `BEEHAUS_ARCHIVE=PATH`: Take this file instead of the download. Its SHA-256 must be the one in the script.
+
 ## Commands
 
 Run `beehaus --help` or `beehaus <command> --help` for built-in usage text, and `beehaus --version` to see which version you have.
@@ -89,7 +96,7 @@ Claude Code `UserPromptSubmit` hook handler. Reads one JSON hook event from stdi
 
 ### `beehaus uninstall`
 
-Show what will be removed, unregister recorded agent entries, remove the Beehaus note and the recall hook, and delete known Beehaus files and empty Beehaus folders.
+Show what will be removed, unregister recorded agent entries, remove the Beehaus note and the recall hook, and delete known Beehaus files and empty Beehaus folders. If `install.sh` installed Beehaus, the program folder and the command go too. After `uv` or `pipx`, remove the program with `uv tool uninstall beehaus` or `pipx uninstall beehaus`.
 
 - `--yes`: Skip the confirmation prompt.
 
@@ -162,6 +169,10 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
   - `refresh.progress.json`, `refresh.spawn.lock`, `refresh.spawn.json`, `refresh.error.json`, `refresh.stderr.log`: background refresh state and last error.
   - `recall_state/` (mode `0700`): per-session `*.state` files (mode `0600`, pruned after 7 days).
   - `.beehaus-marker` (mode `0600`): ownership marker.
+- **Program (only if `install.sh` installed it)**:
+  - `$XDG_DATA_HOME/beehaus-app/<version>` (default `~/.local/share/beehaus-app/<version>`): the program.
+  - `$XDG_DATA_HOME/beehaus-app/installed.json`: the list of every file that `install.sh` wrote and every folder that was missing before. Updates and `beehaus uninstall` go by it. A folder goes only when it is empty.
+  - `~/.local/bin/beehaus`: the command. It starts the Python that was found during installation, or another one if that is gone.
 - **Agent chat sources (read-only)**:
   - Claude Code: `~/.claude/projects` (`.jsonl`)
   - Codex: `~/.codex/sessions` and `~/.codex/archived_sessions` (`.jsonl`)
@@ -175,7 +186,7 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
 
 ## Connect another MCP agent
 
-`beehaus setup` knows how to register Claude Code and Codex automatically. For any other MCP client (such as Cursor, Windsurf, Zed, or a custom client), install Beehaus permanently first (`uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`, never from an ephemeral cache path), find its absolute path with `which beehaus`, and add a stdio server entry:
+`beehaus setup` knows how to register Claude Code and Codex automatically. For any other MCP client (such as Cursor, Windsurf, Zed, or a custom client), install Beehaus permanently first (`curl -fsSL https://beehaus.dev/install.sh | sh`, `uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`, never from an ephemeral cache path), find its absolute path with `which beehaus` (the script always uses `~/.local/bin/beehaus`), and add a stdio server entry:
 
 ```json
 {

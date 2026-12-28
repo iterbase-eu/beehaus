@@ -23,7 +23,9 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 sys.path.insert(0, str(SRC_DIR))
+sys.path.insert(0, str(REPO_ROOT / "tests"))
 
+import install_helper
 from beehaus import cli, config, extract, guards, mcp_server, policy, recall, redact, register, search, sources, writer
 
 SAFETY_TEXT = (REPO_ROOT / "docs" / "SAFETY.md").read_text(encoding="utf-8")
@@ -876,6 +878,141 @@ class SafetyClaimsTest(unittest.TestCase):
             writer.reindex(Path(tmp) / "db", cfg)
             hits = search.internal_search(Path(tmp) / "db" / "index.db", {"query": "limitname"}, cfg)["results"]
             self.assertEqual([Path(hit["path"]).name for hit in hits], [doc.name])
+
+
+class InstallScriptClaimsTest(install_helper.InstallCase):
+    """The safety statements about install.sh. More of its tests are in tests/test_install_script.py."""
+
+    def _assert_in_safety_doc(self, sentence: str) -> None:
+        self.assertIn(sentence, SAFETY_TEXT, f"docs/SAFETY.md statement missing or drifted: {sentence!r}")
+
+    def test_claim_27_half_a_script_does_nothing(self):
+        self._assert_in_safety_doc(
+            "`install.sh` runs nothing before its last line, so a download that stops halfway changes nothing."
+        )
+        script, archive = self.release()
+        lines = script.splitlines(keepends=True)
+        self.assertEqual(lines[-1], "main\n")
+        cuts = ["".join(lines[:count]) for count in range(1, len(lines))]
+        cuts += [part + lines[count][: len(lines[count]) // 2] for count, part in enumerate(cuts, 1)]
+        for text in cuts:
+            done = self.install(text, archive)
+            self.assertEqual(done.stdout, "", text[-80:])
+            self.assertEqual(install_helper.snapshot(self.home), {}, text[-80:])
+        self.assertEqual(self.install(script, archive).returncode, 0)
+        self.assertTrue(self.launcher.exists())
+
+    def test_claim_28_wrong_hash_changes_nothing(self):
+        self._assert_in_safety_doc(
+            "`install.sh` compares the SHA-256 of the downloaded archive with the one written in the script "
+            "before it writes anything, and changes nothing if they differ."
+        )
+        script, archive = self.release()
+        data = bytearray(archive.read_bytes())
+        data[-1] ^= 1
+        archive.write_bytes(data)
+        done = self.install(script, archive)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not the expected file. Nothing was changed.", done.stderr)
+        self.assertEqual(install_helper.snapshot(self.home), {})
+
+    def test_claim_29_no_sudo_no_recursive_delete_no_shell_settings_and_two_places(self):
+        self._assert_in_safety_doc(
+            "`install.sh` never uses `sudo`, never deletes a folder with its contents, never edits shell settings, "
+            "and writes only to `$XDG_DATA_HOME/beehaus-app` (default `~/.local/share/beehaus-app`) and "
+            "`~/.local/bin/beehaus`."
+        )
+        called = self.base / "called"
+        for name in ("sudo", "rm", "rmdir", "mv", "cp", "tee", "sed"):
+            self.program(self.tools / name, f"echo {name} >> {called}")
+        self.assertNotIn("rmtree", install_helper.SCRIPT)
+        for name in (".zshrc", ".bashrc", ".bash_profile", ".profile"):
+            (self.home / name).write_text("# mine\n", encoding="utf-8")
+        tmp = self.base / "tmp"
+        tmp.mkdir()
+        before = install_helper.snapshot(self.home)
+        for version in ("1.0.9", ""):
+            done = self.install(*self.release(version), TMPDIR=str(tmp))
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(called.exists())
+        self.assertEqual(list(tmp.iterdir()), [])
+        after = install_helper.snapshot(self.home)
+        new = {name for name in after if after[name] != before.get(name)}
+        self.assertEqual(set(before) - set(after), set())
+        allowed = (".local/share/beehaus-app/", ".local/bin/beehaus")
+        parents = {".local", ".local/bin", ".local/share", ".local/share/beehaus-app"}
+        self.assertEqual({name for name in new - parents if not name.startswith(allowed)}, set())
+
+    def test_claim_30_other_command_stays_and_switch_comes_last(self):
+        self._assert_in_safety_doc(
+            "`install.sh` leaves a `beehaus` command that it did not write untouched, and switches its own command "
+            "to a new version only after all files of that version are in place. On Ctrl+C or an error before that, "
+            "it takes back what it wrote."
+        )
+        self.program(self.launcher, "echo other")
+        before = install_helper.snapshot(self.home)
+        self.assertEqual(self.install(*self.release()).returncode, 0)
+        self.assertEqual(install_helper.snapshot(self.home), before)
+
+        self.launcher.unlink()
+        self.install(*self.release("1.0.9"))
+        version = install_helper.make_release.read_version()
+        before = install_helper.snapshot(self.home)
+        for how in ("raise KeyboardInterrupt", "raise OSError(28, 'No space left on device')"):
+            self.assertEqual(self.cut_off(*self.release(), 9, how).returncode, 1)
+            self.assertEqual(install_helper.snapshot(self.home), before)
+        blocked = self.app / version / "LICENSE"  # a folder in the place of a file stops the update
+        (blocked / "x").mkdir(parents=True)
+        self.assertNotEqual(self.install(*self.release()).returncode, 0)
+        self.assertEqual(self.beehaus("--version").stdout, "beehaus 1.0.9\n")
+
+    def test_claim_31_uninstall_goes_by_the_list(self):
+        self._assert_in_safety_doc(
+            "After an installation with `install.sh`, `beehaus uninstall` removes the program files one by one from "
+            "the list that the script kept, then the command and the folders that are empty, and leaves every other file."
+        )
+        self.install(*self.release())
+        listing = self.app / "installed.json"
+        listed = json.loads(listing.read_text(encoding="utf-8"))
+        outside = self.home / "letter.txt"
+        outside.write_text("mine", encoding="utf-8")
+        inside = self.app / "mine.txt"
+        inside.write_text("mine", encoding="utf-8")
+        listed["files"] += [str(outside), f"{self.app}/../../../letter.txt"]
+        listing.write_text(json.dumps(listed), encoding="utf-8")
+        self.beehaus("uninstall", "--yes")
+        self.assertEqual({path for path in self.home.rglob("*") if path.is_file()}, {outside, inside})
+
+    def test_claim_32_launcher_is_isolated_and_never_starts_the_mac_stand_in(self):
+        self._assert_in_safety_doc(
+            "The command that `install.sh` writes also starts Python with `-I`, ignores relative `PATH` folders, and "
+            "never starts `/usr/bin/python3` on a Mac without developer tools."
+        )
+        self.install(*self.release())
+        hostile = self.base / "hostile"
+        self.program(hostile / "python3", "echo HOSTILE")
+        self.program(hostile / "uname", "echo HOSTILE >&2; echo Linux")
+        (hostile / "sitecustomize.py").write_text("print('HOSTILE')\n", encoding="utf-8")
+        text = self.launcher.read_text(encoding="utf-8")
+        gone = re.sub(r"^python=.*$", "python=/nowhere/python3", text, count=1, flags=re.MULTILINE)
+        started = self.base / "started"
+        self.program(self.fixed["/usr/bin"] / "python3", f"echo yes > {started}")
+        self.program(self.base / "mac" / "uname", "echo Darwin")
+        self.program(self.base / "mac" / "xcode-select", "exit 2")
+        for content, path, code in (
+            (text, f".:{self.tools}", 0),
+            (gone, f".::{self.py}:{self.tools}", 0),
+            (gone, f"{self.base / 'mac'}:{self.fixed['/usr/bin']}:{self.tools}", 127),
+        ):
+            with self.subTest(path=path):
+                self.launcher.write_text(content, encoding="utf-8")
+                done = subprocess.run(
+                    [str(self.launcher), "--version"], cwd=hostile, capture_output=True, text=True, timeout=60,
+                    env={"HOME": str(self.home), "PATH": path, "PYTHONPATH": str(hostile)},
+                )
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertNotIn("HOSTILE", done.stdout + done.stderr)
+                self.assertFalse(started.exists())
 
 
 if __name__ == "__main__":

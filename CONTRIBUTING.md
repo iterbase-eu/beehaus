@@ -1,6 +1,6 @@
 # Contributing to Beehaus
 
-Beehaus uses Python 3.10+ and the Python standard library only. It has no runtime dependencies and no network code.
+Beehaus uses Python 3.9+ and the Python standard library only. It has no runtime dependencies and no network code.
 
 ## Running the tests
 
@@ -65,6 +65,18 @@ Add one format string using `{n}` (name) and `{v}` (value) to `FORMS` in `tests/
 
 The combination test mixes every form in `FORMS` with surrounding text from `BEFORE` and `AFTER` and fails if any synthetic value leaks or changes line count.
 
+## Making a release
+
+Set the version in `src/beehaus/__init__.py` and `pyproject.toml`, then run:
+
+```sh
+python3 tools/make_release.py
+```
+
+It writes `dist/beehaus-<version>.tar.gz` and puts the version and the SHA-256 into `install.sh`. Commit `install.sh`, tag `v<version>`, and attach exactly that file to the GitHub release. Only then publish the new `install.sh`, because it downloads that file and refuses any other.
+
+`find_python` is in `install.sh` and in `bin/launcher.sh`. Change both together, a test compares them.
+
 ## Pull requests
 
-Open pull requests at https://github.com/iterbase-eu/beehaus. Keep changes focused, preserve Python 3.10 compatibility, and never weaken or skip an existing test. If you change a safety guarantee, update `docs/SAFETY.md` and `tests/test_safety_claims.py` together.
+Open pull requests at https://github.com/iterbase-eu/beehaus. Keep changes focused, preserve Python 3.9 compatibility, and never weaken or skip an existing test. If you change a safety guarantee, update `docs/SAFETY.md` and `tests/test_safety_claims.py` together.

@@ -10,14 +10,14 @@ It is a search index over your old chats with Claude Code, Codex, Antigravity an
 
 ## Install
 
-You need Linux or macOS and Python 3.10 or newer.
-
 ```sh
-uv tool install git+https://github.com/iterbase-eu/beehaus
-beehaus setup
+curl -fsSL https://beehaus.dev/install.sh | sh
 ```
 
-`pipx install` with the same address works too.
+It needs Python 3.9 or newer, which most Linux systems and Macs with developer tools have. The script writes to `~/.local` and nowhere else, and never asks for your password. You can read it first: [install.sh](install.sh). Then it starts `beehaus setup`. Run the same line again to update.
+
+- With uv: `uv tool install git+https://github.com/iterbase-eu/beehaus`, then `beehaus setup`.
+- With pipx: `pipx install git+https://github.com/iterbase-eu/beehaus`, then `beehaus setup`.
 
 `setup` shows you what it found and asks before it adds anything. It can connect Claude Code and Codex for you. For other agents, the lines to paste are in [docs/REFERENCE.md](docs/REFERENCE.md#connect-another-mcp-agent). After that, ask your agent about something from last month.
 
@@ -233,6 +233,8 @@ beehaus forget ~/projects/shop/private-notes.md   # hide a file or a folder
 beehaus remove ~/projects/shop                    # stop indexing a folder
 beehaus uninstall                                 # take everything out again
 ```
+
+`uninstall` also removes the program if the install script put it there. After uv or pipx, finish with `uv tool uninstall beehaus` or `pipx uninstall beehaus`.
 
 What you forget is cleaned out of the database file at once, not only hidden.
 

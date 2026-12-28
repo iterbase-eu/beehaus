@@ -106,7 +106,8 @@ def _simulated_macos_fs(base: Path) -> Iterator[Path]:
             raw, base_real, base_norm, firmlink_real, firmlink_norm
         )
         if rel is None:
-            return real_realpath(raw, strict=strict)
+            # Python 3.9 has no strict argument
+            return real_realpath(raw, strict=True) if strict else real_realpath(raw)
         prefix = firmlink_real if via_firm else head
         return os.path.join(prefix, rel) if rel else prefix
 
