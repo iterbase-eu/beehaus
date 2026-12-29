@@ -4,7 +4,7 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 
 ## 1.1.1
 
-Beehaus missed most chats of two agents. This version finds them. If you have Beehaus already, install the update, and the next search picks them up. You don't need to run `setup` again.
+Beehaus missed most chats of two agents. This version finds them. If you have Beehaus already, install the update and restart your agent. The first search after that starts to read the missing chats, and a moment later they are found. You don't need to run `setup` again.
 
 - **Codex:** chats that nobody used for a week. Codex compresses them (`.jsonl.zst`), and Beehaus only looked for `.jsonl`. It unpacks them itself, with every Python from 3.9 on and without another program.
 - **Gemini CLI:** all chats since April 2026. They are saved in another form since then (`.jsonl`). The chats of its subagents are found too.
