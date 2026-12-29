@@ -13,7 +13,7 @@
 # Everything is in functions, and only the last line starts them. So half a download does nothing.
 
 version=1.1.1
-sha256=ae7ccf26f37c4bc1e6026df90de9a1c6adca6e9b5e1cb7cdd34473b8d4f6f456
+sha256=e897d69a8e13225163d8a42565e2f121ab598baa9844ab78b808c9eecb6824b5
 url="https://github.com/iterbase-eu/beehaus/releases/download/v$version/beehaus-$version.tar.gz"
 
 say() {

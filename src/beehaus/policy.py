@@ -649,15 +649,15 @@ def preferred_form(name: str) -> str | None:
 def _secret_names_re(terms: list[str]) -> re.Pattern[str]:
     """Return one pattern for all names, in lower case, that look like a place for secrets.
 
-    id_ is for the keys of ssh, not for android_build.md. An ending such as .key has to end there,
-    so that api.keynote.md is an ordinary note.
+    id_ is for the keys of ssh, not for android_build.md. An ending such as .key has to end there, or go on
+    like .keys, .env2, .envrc or .envfile, so that api.keynote.md is an ordinary note.
     """
     parts = []
     for term in map(str.lower, terms):
         if term == "id_":
             parts.append(r"^id_|id_(?:rsa|dsa|ecdsa|ed25519|xmss)")
         elif term.startswith("."):
-            parts.append(rf"^{re.escape(term)}|{re.escape(term)}(?![a-z0-9])")
+            parts.append(rf"^{re.escape(term)}|{re.escape(term)}(?:s|rc|file)?\d*(?![a-z0-9])")
         elif term:
             parts.append(re.escape(term))
     return re.compile("|".join(parts) or r"(?!)")
