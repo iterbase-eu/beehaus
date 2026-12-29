@@ -1,0 +1,40 @@
+name: Real agents
+
+# If an agent changes the form of its chats or its settings one day, this turns red.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    name: ${{ matrix.agent }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - agent: claude
+            package: "@anthropic-ai/claude-code"
+          - agent: codex
+            package: "@openai/codex"
+          - agent: gemini
+            package: "@google/gemini-cli"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the test compares with an older version
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install the newest version of the agent
+        run: npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/agents" "${{ matrix.package }}@latest"
+
+      - name: Run it with a model that is not there
+        run: python3 tests/real/run.py "${{ matrix.agent }}" --npm "$RUNNER_TEMP/agents"
