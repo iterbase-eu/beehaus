@@ -264,11 +264,12 @@ class SafetyClaimsTest(unittest.TestCase):
             "remembered skips incomplete: invalid UTF-8 filenames, names with `<`, `>`, control, "
             "line-separator, or text-direction characters, documents over 5 MiB and chats over "
             "512 MiB skipped by size before opening, binary files with NUL bytes, unreadable files, "
-            "named pipes, sockets, broken chat JSON, and files that exceed the per-file time limit of "
+            "named pipes, sockets, broken chat JSON, damaged compressed chats, and files that exceed the "
+            "per-file time limit of "
             "5 seconds plus 1 second per MB, capped at 120 seconds."
         )
         self._assert_in_safety_doc(
-            "Timed-out and binary NUL files are remembered by size, time, and inode until they "
+            "Timed-out, damaged, and binary NUL files are remembered by size, time, and inode until they "
             "change, 24 hours pass, the Beehaus version changes, or a manual `beehaus refresh` runs, "
             "and `status` lists up to 20 skipped files (with name and reason, plus the remaining "
             "count) wrapped as untrusted text."
@@ -878,6 +879,55 @@ class SafetyClaimsTest(unittest.TestCase):
             writer.reindex(Path(tmp) / "db", cfg)
             hits = search.internal_search(Path(tmp) / "db" / "index.db", {"query": "limitname"}, cfg)["results"]
             self.assertEqual([Path(hit["path"]).name for hit in hits], [doc.name])
+
+
+    def test_claim_33_forgotten_chat_stays_forgotten_under_another_ending(self):
+        self._assert_in_safety_doc(
+            "A forgotten chat stays forgotten when its agent gives the file another ending: Codex turns `.jsonl` "
+            "into `.jsonl.zst` and back, and Gemini CLI continues an old `.json` as `.jsonl`."
+        )
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            base = Path(tmp).resolve()
+            specs = {spec["source"]["id"]: spec["source"] for spec in sources.chat_source_specs()}
+            cfg = config.default_config(list(specs.values()))
+            codex = base / ".codex" / "sessions" / "2026"
+            gemini = base / ".gemini" / "tmp" / "shop" / "chats"
+            for folder, before, after in (
+                (codex, "rollout-a.jsonl", "rollout-a.jsonl.zst"),
+                (codex, "rollout-b.jsonl.zst", "rollout-b.jsonl"),
+                (gemini, "session-c.json", "session-c.jsonl"),
+            ):
+                with self.subTest(after=after):
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / before).write_bytes(b"{}")
+                    self.assertTrue(policy.policy(folder / before, cfg)["ok"])
+                    policy.forget_path(base / "db", folder / before, purge_index=False, roots=[str(base)])
+                    (folder / before).rename(folder / after)
+                    verdict = policy.policy(folder / after, policy.with_forgotten(cfg, base / "db"))
+                    self.assertEqual((verdict["ok"], verdict["reason"]), (False, "operator-forgotten"))
+
+    def test_claim_34_compressed_chats_are_unpacked_without_another_program_and_within_limits(self):
+        self._assert_in_safety_doc(
+            "Compressed Codex chats (`.jsonl.zst`) are unpacked in memory, by Beehaus itself or by Python's own "
+            "module from version 3.14 on. It never starts another program for that, stops after 32 MiB of text, and "
+            "refuses damaged data without reading past its end."
+        )
+        self.assertEqual(extract.TRANSCRIPT_MAX_BYTES, 32 * 1024 * 1024)
+        # 300 blocks that each say "131,072 times the letter a": 1,500 bytes on the disk, 37 MiB of text.
+        block = 131072 << 3 | 1 << 1
+        blocks = [block.to_bytes(3, "little") + b"a"] * 299 + [(block | 1).to_bytes(3, "little") + b"a"]
+        packed = b"\x28\xb5\x2f\xfd\x00\x58" + b"".join(blocks)
+        asked = []
+        original = extract.zstd.decompress
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("started a program")), \
+                mock.patch.object(extract.zstd, "decompress", side_effect=lambda *args: asked.append(args[1]) or original(*args)):
+            extract.extract_from_binary_stream(io.BytesIO(packed), Path("rollout-a.jsonl.zst"), "codex")
+            self.assertEqual(asked, [extract.TRANSCRIPT_MAX_BYTES])
+            self.assertEqual(len(original(io.BytesIO(packed), extract.TRANSCRIPT_MAX_BYTES)), 32 * 1024 * 1024)
+        for reader in (original, extract.zstd._decompress_python):
+            for end in range(0, 60):
+                with self.subTest(reader=reader.__name__, end=end), self.assertRaises(extract.zstd.ZstdError):
+                    reader(io.BytesIO(packed[:end]), extract.TRANSCRIPT_MAX_BYTES)
 
 
 class InstallScriptClaimsTest(install_helper.InstallCase):

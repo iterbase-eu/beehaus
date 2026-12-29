@@ -74,7 +74,7 @@ Read a line window from an indexed file through the file, policy, hash, and secr
 
 ### `beehaus status`
 
-Show indexed file and chunk counts by kind, skipped files (up to 20 items plus remaining count), last refresh time, configured folders, and warnings.
+Show indexed file and chunk counts by kind, skipped files (up to 20 items plus remaining count), last refresh time, configured folders, and warnings. A warning says, for example, that an agent has chats here that Beehaus does not search, or that it cannot read their form.
 
 - `--json`: Print raw JSON output.
 
@@ -175,9 +175,9 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
   - `~/.local/bin/beehaus`: the command. It starts the Python that was found during installation, or another one if that is gone.
 - **Agent chat sources (read-only)**:
   - Claude Code: `~/.claude/projects` (`.jsonl`)
-  - Codex: `~/.codex/sessions` and `~/.codex/archived_sessions` (`.jsonl`)
+  - Codex: `~/.codex/sessions` and `~/.codex/archived_sessions` (`.jsonl`, and `.jsonl.zst` once nobody used the chat for a week). If both are there, the `.jsonl` counts.
   - Antigravity: `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`
-  - Gemini CLI: `~/.gemini/tmp/*/chats/session-*.json`
+  - Gemini CLI: `~/.gemini/tmp/*/chats/session-*.jsonl`, chats of its subagents in `~/.gemini/tmp/*/chats/*/*.jsonl`, and `session-*.json` from before April 2026
 - **Agent standing orders (optional, added when connecting an agent unless `--no-note` is set)**:
   - Claude Code: `$CLAUDE_CONFIG_DIR/CLAUDE.md` (default `~/.claude/CLAUDE.md`).
   - Codex: `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`; skipped if `AGENTS.override.md` exists there).

@@ -221,12 +221,14 @@ In the terminal it's `beehaus search "login problem"`. All commands are in [docs
 | Source | Where |
 | --- | --- |
 | Claude Code | `~/.claude/projects` |
-| Codex | `~/.codex/sessions` and `~/.codex/archived_sessions` |
+| Codex | `~/.codex/sessions` and `~/.codex/archived_sessions`, also the chats that Codex compresses after a week (`.jsonl.zst`) |
 | Antigravity | `~/.gemini/antigravity/brain` |
 | Gemini CLI | `~/.gemini/tmp/*/chats` |
 | Folders you pick | `.md` `.txt` `.rst` `.yaml` `.yml` `.json` `.toml` `.sh` |
 
 It only reads them and never changes those files. Source code isn't indexed, your agent can already read that.
+
+Agents change how they save chats now and then. If yours has chats that Beehaus can't read, `beehaus status` says so.
 
 ## Make it forget
 
@@ -244,6 +246,7 @@ What you forget is cleaned out of the database file at once, not only hidden.
 
 - Windows.
 - Meaning. It finds words, so "car" won't find "vehicle".
+- Chats that your agent has deleted. Claude Code in the terminal and Gemini CLI do that after 30 days, unless you set a larger number: `cleanupPeriodDays` in `~/.claude/settings.json`, `general.sessionRetention.maxAge` in `~/.gemini/settings.json`. When the file is gone, Beehaus doesn't find the chat any more either.
 - Sync between computers. If you'd pay for that, [say so](https://beehaus.dev/#sync).
 
 ## Help out
