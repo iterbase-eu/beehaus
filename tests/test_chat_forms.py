@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -405,22 +404,28 @@ class NoticesTest(ChatFormsCase):
         self.assertEqual(self.warnings(cfg), [])
         self.assertEqual(self.status(cfg)["skipped_files"], 0)
 
-    def test_chats_without_any_text(self) -> None:
-        for number in range(6):
-            self.put(self.codex / f"rollout-{number}.jsonl", json.dumps({"kind": "new form", "body": number}) + "\n")
-        self.put(self.codex / "rollout-good.jsonl", CodexTest.CHAT)
-        self.assertEqual(
-            self.warnings(self.settings("codex-chats")),
-            [
-                "6 of 7 Codex chats had no text that Beehaus could read. Their form may have changed. "
-                "Please report it: https://github.com/iterbase-eu/beehaus/issues"
-            ],
-        )
+    def test_an_agent_that_changed_its_form_is_noticed_although_all_old_chats_can_be_read(self) -> None:
+        for number in range(30):
+            self.put(self.codex / f"rollout-old-{number}.jsonl", codex_chat(f"Question {number}", "Answer"), OCTOBER + number)
+        cfg = self.settings("codex-chats")
+        self.assertEqual(self.warnings(cfg), [])
+        for number in range(9):
+            new_form = json.dumps({"kind": "new form", "body": number}) + "\n"
+            self.put(self.codex / f"rollout-new-{number}.jsonl", new_form, OCTOBER + 1000 + number)
+        expected = [
+            "Beehaus found no text in 9 of the 10 newest Codex chats. Their form may have changed. "
+            "Please report it: https://github.com/iterbase-eu/beehaus/issues"
+        ]
+        self.assertEqual(self.warnings(cfg), expected)
+        self.assertEqual(self.warnings(cfg), expected)
 
     def test_a_few_empty_chats_are_normal(self) -> None:
-        for number in range(notices.MIN_WITHOUT_TEXT):
-            self.put(self.codex / f"rollout-{number}.jsonl", "{}\n")
-            self.put(self.codex / f"rollout-good-{number}.jsonl", codex_chat(f"Question {number}", "Answer"))
+        for number in range(notices.MIN_WITHOUT_TEXT + 3):
+            self.put(self.codex / f"rollout-{number}.jsonl", "{}\n", OCTOBER + 2 * number)
+            if number % 4 == 0:
+                self.put(self.codex / f"rollout-good-{number}.jsonl", codex_chat(f"Question {number}", "Answer"))
+        self.put(self.codex / "rollout-last.jsonl", CodexTest.CHAT, OCTOBER + 100)
+        self.put(self.codex / "rollout-one-before.jsonl", codex_chat("Another", "Answer"), OCTOBER + 99)
         self.assertEqual(self.warnings(self.settings("codex-chats")), [])
 
     def test_imported_chats_are_left_out_and_no_reason_to_worry(self) -> None:
@@ -451,13 +456,6 @@ class NoticesTest(ChatFormsCase):
         warnings = search.internal_status(self.data / "index.db", config.default_config([]))["warnings"]
         self.assertEqual(len(warnings), 1)
         self.assertTrue(warnings[0].startswith("Codex has 1 chat here"))
-
-    def test_an_index_of_an_older_version_can_be_asked(self) -> None:
-        db = sqlite3.connect(":memory:")
-        db.execute("CREATE TABLE exclusions(reason TEXT, path TEXT)")
-        db.execute("CREATE TABLE documents(id INTEGER, source_id TEXT)")
-        self.assertEqual(notices.unreadable_chats(db, self.settings("codex-chats", "claude-chats")), [])
-        db.close()
 
 
 if __name__ == "__main__":

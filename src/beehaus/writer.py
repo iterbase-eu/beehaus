@@ -668,7 +668,7 @@ def read_progress(directory: str | Path) -> int:
         return 0
 
 
-def _load_remembered_skips(previous: dict[str, str]) -> dict[str, dict[str, Any]]:
+def load_remembered_skips(previous: dict[str, str]) -> dict[str, dict[str, Any]]:
     """Load remembered slow and NUL-binary file records from meta['timeout_files']."""
     raw = previous.get("timeout_files")
     if not raw:
@@ -768,7 +768,7 @@ def update_database(
     now = timestamp()
     now_epoch = time.time() if now_ts is None else float(now_ts)
     previous = dict(db.execute("SELECT key, value FROM meta"))
-    prev_remembered = _load_remembered_skips(previous)
+    prev_remembered = load_remembered_skips(previous)
     new_remembered: dict[str, dict[str, Any]] = {}
     stats = {
         "added": 0,

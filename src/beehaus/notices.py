@@ -10,9 +10,11 @@ import sqlite3
 from typing import Any
 
 from .sources import chat_source_specs, count_chats
+from .writer import load_remembered_skips
 
 ISSUES_URL = "https://github.com/iterbase-eu/beehaus/issues"
 MIN_UNKNOWN = 3
+NEWEST = 10
 MIN_WITHOUT_TEXT = 5
 _ENDING_RE = re.compile(r"\.[a-z0-9]+(?:\.[a-z0-9]+)?$")
 
@@ -53,11 +55,10 @@ def _unreadable(db: sqlite3.Connection, source: dict[str, Any], agent: str) -> l
             f"{agent} has {_chats(len(unknown))} in a form that this version of Beehaus cannot read{shown}. "
             "An update may help."
         )
-    empty = len(_left_out(db, source, "empty-transcript"))
-    read = db.execute("SELECT count(*) FROM documents WHERE source_id=?", (source["id"],)).fetchone()[0]
-    if empty >= MIN_WITHOUT_TEXT and empty > read:
+    empty, newest = _newest_without_text(db, source)
+    if empty >= MIN_WITHOUT_TEXT and empty >= newest - 1:
         notices.append(
-            f"{empty:,} of {empty + read:,} {agent} chats had no text that Beehaus could read. "
+            f"Beehaus found no text in {empty} of the {newest} newest {agent} chats. "
             f"Their form may have changed. Please report it: {ISSUES_URL}"
         )
     return notices
@@ -70,3 +71,21 @@ def _left_out(db: sqlite3.Connection, source: dict[str, Any], reason: str) -> li
         for (path,) in db.execute("SELECT path FROM exclusions WHERE reason=?", (reason,))
         if path.startswith(folder)
     ]
+
+
+def _newest_without_text(db: sqlite3.Connection, source: dict[str, Any]) -> tuple[int, int]:
+    """Return how many of the newest chats have no text, and how many were looked at.
+
+    Only the newest count. If an agent changes its files, all the old chats can still be read.
+    """
+    folder = source["root"].rstrip("/") + "/"
+    with_text = db.execute(
+        "SELECT mtime_ns FROM documents WHERE source_id=? ORDER BY mtime_ns DESC LIMIT ?", (source["id"], NEWEST)
+    )
+    chats = [(modified, True) for (modified,) in with_text]
+    skips = load_remembered_skips(dict(db.execute("SELECT key, value FROM meta")))
+    for path, entry in skips.items():
+        if entry["reason"] == "empty-transcript" and path.startswith(folder):
+            chats.append((entry["sig"][0], False))
+    newest = sorted(chats, reverse=True)[:NEWEST]
+    return sum(not has_text for _, has_text in newest), len(newest)
