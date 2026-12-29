@@ -186,7 +186,7 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
 
 ## Connect another MCP agent
 
-`beehaus setup` knows how to register Claude Code and Codex automatically. For any other MCP client (such as Cursor, Windsurf, Zed, or a custom client), install Beehaus permanently first (`curl -fsSL https://beehaus.dev/install.sh | sh`, `uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`, never from an ephemeral cache path), find its absolute path with `which beehaus` (the script always uses `~/.local/bin/beehaus`), and add a stdio server entry:
+`beehaus setup` knows how to register Claude Code and Codex automatically. For any other MCP client (such as Cursor, Windsurf, Zed, or a custom client), install Beehaus permanently first (`curl -fsSL https://beehaus.dev/install.sh | sh`, `uv tool install beehaus` or `pipx install beehaus`, never from an ephemeral cache path), find its absolute path with `which beehaus` (the script always uses `~/.local/bin/beehaus`), and add a stdio server entry:
 
 ```json
 {

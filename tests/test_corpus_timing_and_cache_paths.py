@@ -104,8 +104,8 @@ class CorpusTimingAndCachePathsTest(unittest.TestCase):
                     with self.assertRaises(register.BeehausCommandError) as ctx:
                         register.register_agent("claude", beehaus_bin=str(path))
                     msg = str(ctx.exception)
-                    self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", msg)
-                    self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", msg)
+                    self.assertIn("uv tool install beehaus", msg)
+                    self.assertIn("pipx install beehaus", msg)
                     with self.assertRaises(register.BeehausCommandError):
                         register.install_recall_hook(
                             beehaus_bin=str(path), settings_path=base / "settings.json"
@@ -122,8 +122,8 @@ class CorpusTimingAndCachePathsTest(unittest.TestCase):
                 self.assertTrue(register.is_ephemeral_cache_path(link_to_uv))
                 with self.assertRaises(register.BeehausCommandError) as ctx:
                     register.check_install_command([str(link_to_uv)])
-                self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", str(ctx.exception))
-                self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", str(ctx.exception))
+                self.assertIn("uv tool install beehaus", str(ctx.exception))
+                self.assertIn("pipx install beehaus", str(ctx.exception))
 
             # Permanent installs (uv tool install, pipx install, venv, /opt) are NOT refused
             permanent_cases = [
@@ -162,8 +162,8 @@ class CorpusTimingAndCachePathsTest(unittest.TestCase):
                     )
                 self.assertNotEqual(rc_rec, 0)
                 self.assertFalse(settings.exists())
-                self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", err_rec.getvalue())
-                self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", err_rec.getvalue())
+                self.assertIn("uv tool install beehaus", err_rec.getvalue())
+                self.assertIn("pipx install beehaus", err_rec.getvalue())
 
                 # 2. setup --register claude refuses
                 err_reg = io.StringIO()
@@ -172,8 +172,8 @@ class CorpusTimingAndCachePathsTest(unittest.TestCase):
                         ["setup", "--yes", "--no-chats", "--register", "claude", "--no-index"]
                     )
                 self.assertNotEqual(rc_reg, 0)
-                self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", err_reg.getvalue())
-                self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", err_reg.getvalue())
+                self.assertIn("uv tool install beehaus", err_reg.getvalue())
+                self.assertIn("pipx install beehaus", err_reg.getvalue())
 
                 # 3. Plain setup succeeds, prints install guidance instead of MCP snippet, saves config
                 out_plain = io.StringIO()
@@ -182,8 +182,8 @@ class CorpusTimingAndCachePathsTest(unittest.TestCase):
                     rc_plain = cli.main(["setup", "--yes", "--no-chats", "--no-index"])
                 self.assertEqual(rc_plain, 0)
                 self.assertNotIn('"mcpServers"', out_plain.getvalue())
-                self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", err_plain.getvalue())
-                self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", err_plain.getvalue())
+                self.assertIn("uv tool install beehaus", err_plain.getvalue())
+                self.assertIn("pipx install beehaus", err_plain.getvalue())
                 self.assertIsNotNone(config.load_config())
 
 

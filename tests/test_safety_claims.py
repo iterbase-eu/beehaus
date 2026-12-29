@@ -808,7 +808,7 @@ class SafetyClaimsTest(unittest.TestCase):
             "Beehaus never registers a Beehaus program located inside a `uv` or `pipx` cache folder: "
             "`setup` (when registering an agent or enabling recall) and `register` refuse "
             "ephemeral cache paths and tell you to install Beehaus first with "
-            "`uv tool install git+https://github.com/iterbase-eu/beehaus` or `pipx install git+https://github.com/iterbase-eu/beehaus`."
+            "`uv tool install beehaus` or `pipx install beehaus`."
         )
         with self.assertRaises(register.BeehausCommandError) as ctx:
             register.register_agent(
@@ -816,8 +816,8 @@ class SafetyClaimsTest(unittest.TestCase):
                 beehaus_bin="/tmp/fake/.cache/uv/archive-v0/abc123/bin/beehaus",
             )
         msg = str(ctx.exception)
-        self.assertIn("uv tool install git+https://github.com/iterbase-eu/beehaus", msg)
-        self.assertIn("pipx install git+https://github.com/iterbase-eu/beehaus", msg)
+        self.assertIn("uv tool install beehaus", msg)
+        self.assertIn("pipx install beehaus", msg)
 
     def test_claim_26_agent_note_preserves_bytes_symlinks_mode_and_respects_edits_and_override(self):
         """Prove safety doc statement for byte-preserving CLAUDE.md and AGENTS.md edits."""

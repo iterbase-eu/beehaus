@@ -136,7 +136,7 @@ def _path_is_within(path_str: str, root_str: str) -> bool:
     return norm_p.startswith(prefix)
 
 
-INSTALL_SOURCE = "git+https://github.com/iterbase-eu/beehaus"
+INSTALL_SOURCE = "beehaus"
 
 _CACHE_FOLDER_PAIRS = frozenset(
     {
