@@ -36,7 +36,15 @@ from .extract import (
     file_timeout_for,
     reset_extract_caches,
 )
-from .policy import compile_forgotten, compile_registry, is_forgotten, load_forgotten, policy, with_forgotten
+from .policy import (
+    compile_forgotten,
+    compile_registry,
+    is_forgotten,
+    load_forgotten,
+    policy,
+    preferred_form,
+    with_forgotten,
+)
 from .redact import redact_text
 from .sources import is_valid_utf8_str, safe_utf8_str, walk_source
 from .zstd import ZstdError
@@ -58,9 +66,7 @@ SKIPPED_EXCLUSION_REASONS = frozenset({
 })
 UNREADABLE_REASONS = {BinaryFileError: "binary-nul", ZstdError: "damaged-chat", LeftOutChat: "left-out-chat"}
 # Reading these files again gives the same result until they change, so a refresh leaves them alone.
-# In the last two there is no chat at all. There, not even a refresh by hand looks again.
-SETTLED_REASONS = frozenset({"binary-nul", "damaged-chat", "left-out-chat", "empty-transcript"})
-NO_CHAT_REASONS = frozenset({"left-out-chat", "empty-transcript"})
+SETTLED_REASONS = frozenset({"empty-transcript", *UNREADABLE_REASONS.values()})
 
 CHUNK_CHARS = 3500
 CHUNK_OVERLAP = 400
@@ -717,7 +723,7 @@ def _should_skip_remembered(
     retry_remembered: bool,
 ) -> bool:
     """Return True if this refresh should leave out a remembered file: slow, unreadable or without text."""
-    if entry is None or (retry_remembered and entry.get("reason") not in NO_CHAT_REASONS):
+    if entry is None or (retry_remembered and entry.get("reason") != "empty-transcript"):
         return False
     if tuple(entry["sig"]) != current_sig:
         return False
@@ -745,6 +751,11 @@ def _make_remembered_entry(
         "recorded_at": float(now_epoch),
         "version": _beehaus.__version__,
     }
+
+
+def _is_in_index(db: sqlite3.Connection, key: str | None, seen: set[str]) -> bool:
+    """Return True if this refresh has seen the file and there is a chat in it."""
+    return key in seen and db.execute("SELECT 1 FROM documents WHERE path=?", (key,)).fetchone() is not None
 
 
 def _file_exceeds_size_limit(size_bytes: int, is_transcript: bool) -> bool:
@@ -814,6 +825,8 @@ def update_database(
             if reason in {"missing-root", "root-moved", "invalid-root", "walk-error", "unreadable"}
         ]
         observed = 0
+        if source.get("transcript"):
+            paths = sorted(paths, key=lambda item: preferred_form(str(item)) is not None)
         for path in paths:
             path = Path(path)
             key = str(path) if trusted_walk else str(path.absolute())
@@ -824,6 +837,8 @@ def update_database(
                 verdict = policy_fn(key, registry)
                 if not verdict["ok"] or verdict.get("source_id") != source["id"]:
                     continue
+            if source.get("transcript") and _is_in_index(db, preferred_form(key), seen):
+                continue  # the agent goes on in the other file, and that one has the whole chat
             seen.add(key)
             observed += 1
             old = existing.get(key)

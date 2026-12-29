@@ -4,8 +4,10 @@ import base64
 import hashlib
 import io
 import sys
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
@@ -240,6 +242,17 @@ class SamplesTest(unittest.TestCase):
         finally:
             setattr(zstd, name, original)
         self.assertEqual(len(calls), 1)
+
+
+    def test_works_with_a_python_that_was_built_without_the_library(self) -> None:
+        with mock.patch.dict(sys.modules, {"compression": None}):
+            self.assertEqual(decompress(io.BytesIO(packed("chat")), BIG), text_of("chat"))
+
+    def test_never_takes_a_foreign_package_of_the_same_name(self) -> None:
+        foreign = types.ModuleType("compression")
+        foreign.zstd = types.ModuleType("compression.zstd")
+        with mock.patch.dict(sys.modules, {"compression": foreign}), mock.patch.object(sys, "version_info", (3, 13)):
+            self.assertIsNone(zstd._native_module())
 
 
 class StatedSizeTest(unittest.TestCase):

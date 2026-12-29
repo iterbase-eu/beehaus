@@ -192,7 +192,10 @@ class SetupRegisterRecallUninstallTest(unittest.TestCase):
         # Fake claude and codex received exact expected MCP registration args
         calls = self.agent_log.read_text(encoding="utf-8").splitlines()
         self.assertTrue(any(line.startswith("claude mcp add --scope user beehaus -- ") and line.endswith(" serve") for line in calls), calls)
-        self.assertTrue(any(line.startswith("codex mcp add beehaus -- ") and line.endswith(" serve") for line in calls), calls)
+        # Codex does not hand these two variables on to the server, so they are part of the command.
+        places = f"--env XDG_CONFIG_HOME={self.cfg_root} --env XDG_DATA_HOME={self.data_root}"
+        start = f"codex mcp add beehaus {places} -- "
+        self.assertTrue(any(line.startswith(start) and line.endswith(" serve") for line in calls), calls)
 
         # CLI search, read, status, forget, unforget
         s_out = io.StringIO()

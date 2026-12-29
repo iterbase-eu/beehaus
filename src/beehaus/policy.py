@@ -362,6 +362,7 @@ class ForgottenMatcher:
         "unstat_existing_paths",
         "existing_file_inodes",
         "existing_ino_numbers",
+        "gemini_chats",
         "_dir_match_cache",
     )
 
@@ -374,7 +375,9 @@ class ForgottenMatcher:
         existing_file_inodes: dict[tuple[int, int], list[str]] = {}
         existing_ino_numbers: set[int] = set()
 
-        # A forgotten chat stays forgotten when its agent gives the file another ending.
+        # The chats of subagents of Gemini CLI are in a folder with the id of the chat.
+        self.gemini_chats = frozenset(filter(None, map(_gemini_parent, forgotten)))
+        # A forgotten chat stays forgotten when its agent gives the file another name or place.
         for norm in {form for raw in forgotten for form in all_forms(raw.rstrip("/") or "/")}:
             exact_set.add(norm)
             folded_map.setdefault(fold_path_key(norm), []).append(norm)
@@ -525,6 +528,9 @@ class ForgottenMatcher:
         if self._matches_folded(norm):
             return True
 
+        if self.gemini_chats and _gemini_parent(norm) in self.gemini_chats:
+            return True
+
         if not self.existing_set:
             return False
 
@@ -593,24 +599,68 @@ def has_chat_ending(name: str, endings: tuple[str, ...]) -> bool:
     return lower.endswith(endings) and lower not in endings
 
 
-def all_forms(path: str) -> tuple[str, ...]:
-    """Return the path and the names that an agent may give the same chat later.
+_CODEX_CHAT_RE = re.compile(
+    r"(?P<root>.*)/(?:sessions/(?:.*/)?|archived_sessions/)(?P<name>rollout-(?:(\d{4})-(\d\d)-(\d\d)T)?[^/]+)"
+)
+_CLAUDE_CHAT_RE = re.compile(r".*/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_GEMINI_CHAT_RE = re.compile(r"(?P<folder>.*/chats)/session-.*-(?P<short>[^/-]{1,8})")
+_GEMINI_SUBAGENT_RE = re.compile(r"(?P<folder>.*/chats)/(?P<parent>[^/]+)/[^/]+")
 
-    Codex turns X.jsonl into X.jsonl.zst and back. Gemini CLI continues an old X.json as X.jsonl.
+
+def all_forms(path: str) -> tuple[str, ...]:
+    """Return the path and every other place where its agent may put the same chat, or a part of it.
+
+    Codex turns X.jsonl into X.jsonl.zst and back, and moves a chat into its archive and back.
+    Gemini CLI continues an old X.json as X.jsonl. Claude Code keeps the chats of subagents in the folder X.
     """
-    for ending in _CHAT_ENDINGS:
-        if path.lower().endswith(ending):
-            base = path[: -len(ending)]
-            return (path, *(base + other for other in _CHAT_ENDINGS if other != ending))
-    return (path,)
+    ending = next((end for end in _CHAT_ENDINGS if path.lower().endswith(end)), None)
+    if ending is None:
+        return (path,)
+    base = path[: -len(ending)]
+    bases = [base]
+    codex = _CODEX_CHAT_RE.fullmatch(base)
+    if codex:
+        root, name, *day = codex.group("root", "name", 3, 4, 5)
+        bases.append(f"{root}/archived_sessions/{name}")
+        if all(day):
+            bases.append(f"{root}/sessions/{'/'.join(day)}/{name}")
+    folders = [base] if _CLAUDE_CHAT_RE.fullmatch(base) else []
+    return tuple(dict.fromkeys([path, *(one + end for one in bases for end in _CHAT_ENDINGS), *folders]))
+
+
+def _gemini_parent(path: str) -> tuple[str, str] | None:
+    """Return the folder and the short id of a Gemini CLI chat, for a subagent those of its parent."""
+    base = path.rsplit(".", 1)[0]
+    chat = _GEMINI_CHAT_RE.fullmatch(base)
+    if chat:
+        return fold_path_key(chat["folder"]), chat["short"].lower()
+    subagent = _GEMINI_SUBAGENT_RE.fullmatch(base)
+    return (fold_path_key(subagent["folder"]), subagent["parent"][:8].lower()) if subagent else None
 
 
 def preferred_form(name: str) -> str | None:
-    """Return the file that counts instead of this one if both are in a folder."""
+    """Return the file that counts instead of this one if both have a chat in them."""
     lower = name.lower()
     if lower.endswith(".jsonl.zst"):
         return name[: -len(".zst")]
     return name + "l" if lower.endswith(".json") else None
+
+
+def _secret_names_re(terms: list[str]) -> re.Pattern[str]:
+    """Return one pattern for all names, in lower case, that look like a place for secrets.
+
+    id_ is for the keys of ssh, not for android_build.md. An ending such as .key has to end there,
+    so that api.keynote.md is an ordinary note.
+    """
+    parts = []
+    for term in map(str.lower, terms):
+        if term == "id_":
+            parts.append(r"^id_|id_(?:rsa|dsa|ecdsa|ed25519|xmss)")
+        elif term.startswith("."):
+            parts.append(rf"^{re.escape(term)}|{re.escape(term)}(?![a-z0-9])")
+        elif term:
+            parts.append(re.escape(term))
+    return re.compile("|".join(parts) or r"(?!)")
 
 
 def _validated_sources(registry: dict[str, Any]) -> list[tuple[dict[str, Any], bool, str]]:
@@ -686,7 +736,7 @@ def compile_registry(registry: dict[str, Any]) -> tuple[Any, ...]:
     compiled_sources.sort(key=lambda entry: entry[0], reverse=True)
     compiled = (
         tuple(compiled_sources),
-        tuple(term.lower() for term in registry["secret_names"]),
+        _secret_names_re(registry["secret_names"]),
         tuple(fragment.lower() for fragment in registry["deny_fragments"]),
         frozenset(term.lower() for term in registry["deny_segments"])
         | {"history", "backup", "backups", ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store"},
@@ -736,7 +786,7 @@ def policy(
         is_dir=is_dir,
     ):
         return {"ok": False, "code": "DENIED", "reason": "operator-forgotten"}
-    compiled_sources, secret_names, deny_fragments, deny_segments, extensions = (
+    compiled_sources, secret_names_re, deny_fragments, deny_segments, extensions = (
         compiled if compiled is not None else compile_registry(registry)
     )
 
@@ -776,20 +826,22 @@ def policy(
     original = False
     for src, rel_str in matching:
         if src[8]:
-            parts = tuple(rel_str.split("/")) if rel_str else ()
+            steps = tuple(rel_str.split("/")) if rel_str else ()
             original = (
-                len(parts) <= 4
-                and bool(parts)
-                and bool(_SEGMENT_RE.fullmatch(parts[0]))
-                and parts[0].lower() not in deny_segments
-                and parts[1:] in _CANONICAL_ORIGINAL_TAILS
+                len(steps) <= 4
+                and bool(steps)
+                and bool(_SEGMENT_RE.fullmatch(steps[0]))
+                and steps[0].lower() not in deny_segments
+                and steps[1:] in _CANONICAL_ORIGINAL_TAILS
             )
 
     slash = cand_str.rfind("/")
     name_lower = (cand_str[slash + 1 :] if slash != -1 else cand_str).lower()
-    for term in secret_names:
-        if term in name_lower:
-            return {"ok": False, "code": "DENIED", "reason": "secret-shaped-name"}
+    # In the chats of an agent the folders have the names of projects. A project may be called
+    # external-secrets, history or build. The rules for names are for files, and for folders with notes.
+    chats = bool(matching) and all(src[6] for src, _ in matching)
+    if not (chats and is_dir) and secret_names_re.search(name_lower):
+        return {"ok": False, "code": "DENIED", "reason": "secret-shaped-name"}
 
     cand_lower = cand_str.lower()
     for fragment in deny_fragments:
@@ -804,7 +856,10 @@ def policy(
             continue
         if rel_str:
             rel_lower = rel_str.lower()
-            for part in rel_lower.split("/"):
+            parts = rel_lower.split("/")
+            if chats:
+                parts = [] if is_dir else parts[-1:]
+            for part in parts:
                 if (
                     part in deny_segments
                     or part.startswith((".tmp", "_restic-"))
@@ -812,7 +867,7 @@ def policy(
                 ):
                     return {"ok": False, "code": "DENIED", "reason": "denied-directory-or-backup"}
             lowered = "/" + rel_lower
-            if "/data/" in lowered and "/docs/data/" not in lowered:
+            if not chats and "/data/" in lowered and "/docs/data/" not in lowered:
                 return {"ok": False, "code": "DENIED", "reason": "runtime-data"}
             include_dirs = src[10]
             if include_dirs:

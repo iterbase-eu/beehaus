@@ -221,7 +221,7 @@ In the terminal it's `beehaus search "login problem"`. All commands are in [docs
 | Source | Where |
 | --- | --- |
 | Claude Code | `~/.claude/projects` |
-| Codex | `~/.codex/sessions` and `~/.codex/archived_sessions`, also the chats that Codex compresses after a week (`.jsonl.zst`) |
+| Codex | `~/.codex/sessions` and `~/.codex/archived_sessions`, also the chats that Codex has compressed (`.jsonl.zst`) |
 | Antigravity | `~/.gemini/antigravity/brain` |
 | Gemini CLI | `~/.gemini/tmp/*/chats` |
 | Folders you pick | `.md` `.txt` `.rst` `.yaml` `.yml` `.json` `.toml` `.sh` |

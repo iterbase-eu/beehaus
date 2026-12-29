@@ -39,7 +39,7 @@ Every safety statement below is checked by a test in `tests/test_safety_claims.p
 ## Forgetting and removal
 
 - Beehaus locks reads and writes of `forgotten.json`, stores each forgotten path in the spelling the index uses (matching by NFC-lowercased path and filesystem identity), and loads the forgotten list after taking the index write lock (re-checking it before committing so a refresh never brings forgotten text back).
-- A forgotten chat stays forgotten when its agent gives the file another ending: Codex turns `.jsonl` into `.jsonl.zst` and back, and Gemini CLI continues an old `.json` as `.jsonl`.
+- A forgotten chat stays forgotten when its agent gives the file another name or place: Codex turns `.jsonl` into `.jsonl.zst` and moves chats into its archive and back, and Gemini CLI continues an old `.json` as `.jsonl`. Forgetting a chat of Claude Code or Gemini CLI also covers the chats of its subagents.
 - If `forgotten.json` is damaged, every content command and MCP tool stops with an error instead of treating the list as empty.
 - Forgotten text is removed from `index.db` immediately with `PRAGMA secure_delete = ON`, retrying `PRAGMA wal_checkpoint(TRUNCATE)` for up to 5 seconds (warning that old text may remain on disk until the next refresh), deleting stale `index.next.*` files under the write lock, and rebuilding and vacuuming the index file immediately for `forget` and `remove` rather than for ordinary deleted or edited files.
 - During `beehaus uninstall`, Beehaus takes the index write lock first, deletes only known Beehaus files by name after checking `.beehaus-marker`, and removes a Beehaus folder only when it is empty (leaving and reporting any other files).

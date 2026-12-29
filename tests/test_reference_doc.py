@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from beehaus import cli, mcp_server, register
+from beehaus import cli, config, mcp_server, register
 
 REFERENCE_TEXT = (REPO_ROOT / "docs" / "REFERENCE.md").read_text(encoding="utf-8")
 
@@ -60,6 +60,12 @@ class ReferenceDocCoverageTest(unittest.TestCase):
                     REFERENCE_TEXT,
                     f"MCP tool argument {name}.{arg_name} missing from docs/REFERENCE.md",
                 )
+
+    def test_every_folder_name_that_is_left_out_is_documented(self) -> None:
+        start = REFERENCE_TEXT.index("### `beehaus add`")
+        section = REFERENCE_TEXT[start : REFERENCE_TEXT.index("###", start + 5)]
+        for name in config.DEFAULT_DENY_SEGMENTS:
+            self.assertIn(f"`{name}`", section)
 
     def test_connect_another_agent_note_matches_agent_note(self) -> None:
         section_start = REFERENCE_TEXT.index("## Connect another MCP agent")

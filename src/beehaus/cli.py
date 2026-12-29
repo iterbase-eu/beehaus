@@ -349,7 +349,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             existing_roots.append(stored_root)
             used_ids.add(entry["id"])
 
-    discovered = discover_chat_sources(hdir)
+    discovered = discover_chat_sources()
 
     if not args.no_chats:
         if interactive:
@@ -367,6 +367,12 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                     selected_sources.append(item["source"])
                     used_ids.add(item["id"])
                     existing_roots.append(real_root)
+
+    # Who said no is not asked about it again by every status.
+    cfg.pop("declined_chats", None)
+    declined = [item["id"] for item in discovered if item["file_count"] and not _has_root(item["root"])]
+    if declined:
+        cfg["declined_chats"] = declined
 
     folders: list[str] = list(args.add_folder or [])
     if interactive:

@@ -4,12 +4,16 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 
 ## 1.1.1
 
-Beehaus missed most chats of two agents. This version finds them. If you have Beehaus already, install the update and restart your agent. The first search after that starts to read the missing chats, and a moment later they are found. You don't need to run `setup` again.
+Beehaus missed chats that were there, and did not say so. This version finds them. If you have Beehaus already, install the update and restart your agent. The first search after that starts to read the missing chats, and a moment later they are found. You don't need to run `setup` again.
 
-- **Codex:** chats that nobody used for a week. Codex compresses them (`.jsonl.zst`), and Beehaus only looked for `.jsonl`. It unpacks them itself, with every Python from 3.9 on and without another program.
+- **Codex:** chats that Codex has compressed (`.jsonl.zst`). On some computers it does that with every chat that nobody used for a week, and Beehaus only looked for `.jsonl`. Now it unpacks them itself, with every Python from 3.9 on and without another program.
 - **Gemini CLI:** all chats since April 2026. They are saved in another form since then (`.jsonl`). The chats of its subagents are found too.
+- **Claude Code and Gemini CLI:** chats of projects with certain names. Everything from a project called `external-secrets`, and with Gemini CLI also from `build`, `data` or `history`, was left out.
+- **Your notes:** files such as `android_build.md` or `grid_layout.md`. The rule for ssh keys (`id_rsa`) found its `id_` in the middle of ordinary words.
+- **Moved folders:** chats in the folder that `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GEMINI_CLI_HOME` names. Run `beehaus setup` once more for these.
+- Codex could not use Beehaus if `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set. If that is you, run `beehaus setup --register codex` once more.
 - `beehaus status` and the end of `beehaus setup` say so if an agent has chats that Beehaus cannot read, and `status` also names agents whose chats it does not search.
-- A forgotten chat stays forgotten when its agent gives the file another ending.
+- A forgotten chat stays forgotten when its agent gives the file another ending or moves it into its archive. Forgetting a chat now covers the chats of its subagents too.
 - Files without a chat in them are not read again at every refresh.
 - The README says that Claude Code and Gemini CLI delete chats after 30 days, and how to keep them longer.
 

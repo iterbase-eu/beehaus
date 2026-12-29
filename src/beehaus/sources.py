@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
+    MOVED,
     canonical_disk_path,
     chat_files,
     default_config,
@@ -26,8 +27,12 @@ from .policy import (
     preferred_form,
 )
 
-# A file in the folder of an agent that is a chat by its name, but has an ending we do not know.
-_CHAT_NAME_RE = re.compile(r"(?:(?:rollout|session)-.+|.+\.jsonl)\.(?!tmp$|lock$|part$|bak$)[a-z0-9]+", re.IGNORECASE)
+# Where an agent puts its chats, whatever their ending is. For all agents: a .jsonl with one more ending.
+_CHAT_PLACES = {
+    "codex": re.compile(r"(?:.*/)?rollout-[^/]+"),
+    "gemini-cli": re.compile(r"[^/]+/chats/session-[^/]+"),
+}
+_NO_CHAT_ENDINGS = frozenset({"tmp", "lock", "part", "bak", "log", "md", "txt"})
 
 
 def is_valid_utf8_str(value: str) -> bool:
@@ -49,23 +54,57 @@ def _real_root(path: str | Path) -> str:
     return resolved
 
 
-def count_chats(source: dict[str, Any]) -> int:
+def _is_unknown_chat(relative: str, source: dict[str, Any]) -> bool:
+    """Return True for a chat that Beehaus cannot read, because its agent uses an ending we do not know."""
+    name = relative.rsplit("/", 1)[-1].lower()
+    ending = name.rsplit(".", 1)[-1] if "." in name else ""
+    if not re.fullmatch(r"[a-z0-9]{1,8}", ending) or ending in _NO_CHAT_ENDINGS:
+        return False
+    if has_chat_ending(name, chat_endings(chat_files(source["id"]))):
+        return False  # a chat that the settings leave out
+    place = _CHAT_PLACES.get(source["kind"])
+    return ".jsonl." in name or bool(place and place.fullmatch(relative))
+
+
+def count_chats(source: dict[str, Any], forgotten: Any = None) -> int:
     root = Path(_real_root(source["root"]))
     if not root.is_dir():
         return 0
     temp_reg = default_config([source])
-    paths, _ = walk_source(source, temp_reg)
-    return len(paths)
+    if forgotten:
+        temp_reg["_forgotten"] = forgotten
+    paths = {str(path) for path in walk_source(source, temp_reg)[0]}
+    return sum(1 for path in paths if preferred_form(path) not in paths)
+
+
+def _moved_folder(variable: str) -> Path | None:
+    value = os.environ.get(variable, "").strip()
+    return Path(value).expanduser() if value else None
 
 
 def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
+    """Return the chat folders of all agents we know, first the usual ones, then those that were moved."""
     base = home or home_dir()
-    return [
+    specs = _specs_below(base / ".claude", base / ".codex", base / ".gemini")
+    if home is not None:
+        return specs
+    claude, codex, gemini = map(_moved_folder, ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"))
+    moved = _specs_below(claude, codex, gemini / ".gemini" if gemini else None)
+    usual = {spec["source"]["root"] for spec in specs}
+    for spec in moved:
+        if spec["source"]["root"] not in usual:
+            spec["source"]["id"] += MOVED
+            specs.append(spec)
+    return specs
+
+
+def _specs_below(claude: Path | None, codex: Path | None, gemini: Path | None) -> list[dict[str, Any]]:
+    specs = [
         {
             "agent": "Claude Code",
             "source": {
                 "id": "claude-chats",
-                "root": _real_root(base / ".claude" / "projects"),
+                "root": claude and claude / "projects",
                 "kind": "claude",
                 "transcript": True,
                 "optional": True,
@@ -76,7 +115,7 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
             "agent": "Codex",
             "source": {
                 "id": "codex-chats",
-                "root": _real_root(base / ".codex"),
+                "root": codex,
                 "kind": "codex",
                 "transcript": True,
                 "optional": True,
@@ -88,7 +127,7 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
             "agent": "Antigravity",
             "source": {
                 "id": "antigravity-chats",
-                "root": _real_root(base / ".gemini" / "antigravity" / "brain"),
+                "root": gemini and gemini / "antigravity" / "brain",
                 "kind": "antigravity",
                 "transcript": True,
                 "optional": True,
@@ -101,7 +140,7 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
             "agent": "Gemini CLI",
             "source": {
                 "id": "gemini-cli-chats",
-                "root": _real_root(base / ".gemini" / "tmp"),
+                "root": gemini and gemini / "tmp",
                 "kind": "gemini-cli",
                 "transcript": True,
                 "optional": True,
@@ -110,6 +149,10 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
             },
         },
     ]
+    found = [spec for spec in specs if spec["source"]["root"]]
+    for spec in found:
+        spec["source"]["root"] = _real_root(spec["source"]["root"])
+    return found
 
 
 def discover_chat_sources(home: Path | None = None) -> list[dict[str, Any]]:
@@ -214,7 +257,6 @@ def walk_source(
             continue
 
         at_root = cur_dir == root_str
-        names = {entry.name for entry in entries} if is_transcript else set()
         subdirs: list[str] = []
         for entry in entries:
             name = entry.name
@@ -262,14 +304,18 @@ def walk_source(
             )
             if not verdict["ok"]:
                 reason = verdict["reason"]
-                if is_transcript and verdict["code"] == "OUTSIDE_SOURCE" and _CHAT_NAME_RE.fullmatch(name):
+                if (
+                    is_transcript
+                    and verdict["code"] == "OUTSIDE_SOURCE"
+                    and _is_unknown_chat(epath[len(root_prefix) :], source)
+                ):
                     reason = "unknown-chat-form"
                 exclusions.append((reason, safe_utf8_str(epath)))
                 continue
             dot = name.rfind(".")
             suffix = name[dot:].lower() if 0 < dot < len(name) - 1 else ""
             if is_transcript:
-                ext_ok = has_chat_ending(name, endings) and preferred_form(name) not in names
+                ext_ok = has_chat_ending(name, endings)
             else:
                 ext_ok = suffix in extensions
             if not ext_ok:

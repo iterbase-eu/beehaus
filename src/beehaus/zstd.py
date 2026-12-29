@@ -1,4 +1,4 @@
-"""Read Zstandard data (RFC 8878), the form in which Codex keeps chats that nobody used for a week.
+"""Read Zstandard data (RFC 8878), the form into which Codex can compress old chats.
 
 Python can do this by itself only since 3.14. Older versions use the small decoder below.
 It checks every size and position before use, and damaged data ends in a ZstdError.
@@ -61,9 +61,8 @@ _KINDS = (
 
 def decompress(stream: BinaryIO, max_bytes: int) -> bytes:
     """Return the decoded bytes of all frames, at most max_bytes of them."""
-    if sys.version_info >= (3, 14):
-        return _decompress_native(stream, max_bytes)
-    return _decompress_python(stream, max_bytes)
+    reader = _decompress_native if _native_module() else _decompress_python
+    return reader(stream, max_bytes)
 
 
 def stated_size(head: bytes) -> int | None:
@@ -76,9 +75,19 @@ def stated_size(head: bytes) -> int | None:
         return None
 
 
-def _decompress_native(stream: BinaryIO, max_bytes: int) -> bytes:
-    from compression import zstd as native
+def _native_module() -> Any:
+    """Return Python's own module, or None before 3.14 and if Python was built without it."""
+    if sys.version_info < (3, 14):
+        return None  # a package of this name would be a foreign one
+    try:
+        from compression import zstd
+    except ImportError:
+        return None
+    return zstd
 
+
+def _decompress_native(stream: BinaryIO, max_bytes: int) -> bytes:
+    native = _native_module()
     options = {native.DecompressionParameter.window_log_max: _WINDOW_LOG_MAX}
     try:
         with native.ZstdFile(stream, "rb", options=options) as decoded:

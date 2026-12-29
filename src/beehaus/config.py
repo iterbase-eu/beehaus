@@ -89,9 +89,8 @@ DEFAULT_SECRET_NAMES = [
     "auth.json",
 ]
 
-# Which files in the folder of an agent are chats. Codex compresses a chat that nobody used for a week
-# (.jsonl.zst), Gemini CLI wrote .json until April 2026. An older config.json still has the patterns of
-# its time, so load_config takes them from here.
+# Which files in the folder of an agent are chats. Codex can compress a chat that nobody used for a week
+# (.jsonl.zst), Gemini CLI wrote .json until April 2026.
 _CHAT_FILES: dict[str, dict[str, list[str]]] = {
     "claude-chats": {},
     "codex-chats": {
@@ -109,10 +108,26 @@ _CHAT_FILES: dict[str, dict[str, list[str]]] = {
     },
 }
 
+# The end of the id of a chat source whose folder was moved, for example with CLAUDE_CONFIG_DIR.
+MOVED = "-moved"
+
+# What versions before 1.1.1 wrote into config.json. If a source still has exactly these patterns,
+# load_config puts the present ones in their place. Patterns that were changed by hand stay.
+_OLD_CHAT_PATTERNS = {
+    "codex-chats": [
+        "sessions/*.jsonl",
+        "sessions/**/*.jsonl",
+        "archived_sessions/*.jsonl",
+        "archived_sessions/**/*.jsonl",
+    ],
+    "gemini-cli-chats": ["*/chats/session-*.json"],
+}
+
 
 def chat_files(source_id: str) -> dict[str, list[str]]:
     """Return the folders and patterns of a chat source that Beehaus made, nothing for any other."""
-    return {key: list(values) for key, values in _CHAT_FILES.get(source_id, {}).items()}
+    known = _CHAT_FILES.get(source_id.removesuffix(MOVED), {})
+    return {key: list(values) for key, values in known.items()}
 
 
 def home_dir() -> Path:
@@ -245,6 +260,10 @@ def default_config(sources: list[dict[str, Any]] | None = None) -> dict[str, Any
     }
 
 
+def is_list_of_names(value: Any) -> bool:
+    return value is None or (isinstance(value, list) and all(isinstance(item, str) for item in value))
+
+
 def load_config(cfg_dir: Path | None = None) -> dict[str, Any] | None:
     target = config_path(cfg_dir)
     if not target.exists():
@@ -275,10 +294,14 @@ def load_config(cfg_dir: Path | None = None) -> dict[str, Any] | None:
             or not src["kind"]
         ):
             raise ConfigError(f"Beehaus config file {target} contains a malformed source entry.")
-        if src.get("transcript"):
-            src.update(chat_files(src["id"]))
+        if not all(is_list_of_names(src.get(key)) for key in ("include_patterns", "include_dirs")):
+            raise ConfigError(f"Beehaus config file {target} contains a malformed source entry.")
+        if src.get("include_patterns") and src["include_patterns"] == _OLD_CHAT_PATTERNS.get(src["id"]):
+            src["include_patterns"] = chat_files(src["id"])["include_patterns"]
     if not isinstance(cfg.get("registered"), dict):
         cfg["registered"] = {}
+    if not is_list_of_names(cfg.get("declined_chats")):
+        cfg["declined_chats"] = []
     return cfg
 
 

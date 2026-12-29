@@ -883,27 +883,36 @@ class SafetyClaimsTest(unittest.TestCase):
 
     def test_claim_33_forgotten_chat_stays_forgotten_under_another_ending(self):
         self._assert_in_safety_doc(
-            "A forgotten chat stays forgotten when its agent gives the file another ending: Codex turns `.jsonl` "
-            "into `.jsonl.zst` and back, and Gemini CLI continues an old `.json` as `.jsonl`."
+            "A forgotten chat stays forgotten when its agent gives the file another name or place: Codex turns "
+            "`.jsonl` into `.jsonl.zst` and moves chats into its archive and back, and Gemini CLI continues an old "
+            "`.json` as `.jsonl`. Forgetting a chat of Claude Code or Gemini CLI also covers the chats of its "
+            "subagents."
         )
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
             base = Path(tmp).resolve()
             specs = {spec["source"]["id"]: spec["source"] for spec in sources.chat_source_specs()}
             cfg = config.default_config(list(specs.values()))
-            codex = base / ".codex" / "sessions" / "2026"
-            gemini = base / ".gemini" / "tmp" / "shop" / "chats"
-            for folder, before, after in (
-                (codex, "rollout-a.jsonl", "rollout-a.jsonl.zst"),
-                (codex, "rollout-b.jsonl.zst", "rollout-b.jsonl"),
-                (gemini, "session-c.json", "session-c.jsonl"),
+            day, archive = ".codex/sessions/2026/10/14/", ".codex/archived_sessions/"
+            gemini, claude = ".gemini/tmp/shop/chats/", ".claude/projects/-shop/"
+            number = "0a1b2c3d-1111-4222-8333-444455556666"
+            for before, after in (
+                (day + "rollout-a.jsonl", day + "rollout-a.jsonl.zst"),
+                (day + "rollout-b.jsonl.zst", day + "rollout-b.jsonl"),
+                (day + "rollout-2026-10-14T10-00-c.jsonl", archive + "rollout-2026-10-14T10-00-c.jsonl"),
+                (archive + "rollout-2026-10-14T10-00-d.jsonl", day + "rollout-2026-10-14T10-00-d.jsonl.zst"),
+                (gemini + "session-e.json", gemini + "session-e.jsonl"),
+                (gemini + f"session-2026-10-14T10-00-{number[:8]}.jsonl", gemini + f"{number}/sub.jsonl"),
+                (claude + f"{number}.jsonl", claude + f"{number}/subagents/agent-1.jsonl"),
             ):
                 with self.subTest(after=after):
-                    folder.mkdir(parents=True, exist_ok=True)
-                    (folder / before).write_bytes(b"{}")
-                    self.assertTrue(policy.policy(folder / before, cfg)["ok"])
-                    policy.forget_path(base / "db", folder / before, purge_index=False, roots=[str(base)])
-                    (folder / before).rename(folder / after)
-                    verdict = policy.policy(folder / after, policy.with_forgotten(cfg, base / "db"))
+                    for name in (before, after):
+                        (base / name).parent.mkdir(parents=True, exist_ok=True)
+                    (base / before).write_bytes(b"{}")
+                    self.assertTrue(policy.policy(base / before, cfg)["ok"])
+                    self.assertTrue(policy.policy(base / after, policy.with_forgotten(cfg, base / "db"))["ok"])
+                    policy.forget_path(base / "db", base / before, purge_index=False, roots=[str(base)])
+                    (base / before).rename(base / after)
+                    verdict = policy.policy(base / after, policy.with_forgotten(cfg, base / "db"))
                     self.assertEqual((verdict["ok"], verdict["reason"]), (False, "operator-forgotten"))
 
     def test_claim_34_compressed_chats_are_unpacked_without_another_program_and_within_limits(self):

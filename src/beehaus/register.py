@@ -225,15 +225,15 @@ def mcp_json_snippet(
     """Return the JSON MCP server snippet for agents without automatic registration."""
     cmd_prefix = _normalize_command_prefix(beehaus_bin)
     check_install_command(cmd_prefix)
-    snippet = {
-        "mcpServers": {
-            "beehaus": {
-                "command": cmd_prefix[0],
-                "args": [*cmd_prefix[1:], "serve"],
-            }
-        }
-    }
-    return json.dumps(snippet, indent=2)
+    server: dict[str, Any] = {"command": cmd_prefix[0], "args": [*cmd_prefix[1:], "serve"]}
+    if _moved_settings():
+        server["env"] = _moved_settings()
+    return json.dumps({"mcpServers": {"beehaus": server}}, indent=2)
+
+
+def _moved_settings() -> dict[str, str]:
+    """Return the variables that say where Beehaus keeps its files, if they are set."""
+    return {name: os.environ[name] for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME") if os.environ.get(name)}
 
 
 def _safe_child_cwd_and_env() -> tuple[str, dict[str, str]]:
@@ -253,7 +253,9 @@ def register_agent(
     if agent == "claude":
         cmd = ["claude", "mcp", "add", "--scope", "user", "beehaus", "--", *cmd_prefix, "serve"]
     elif agent == "codex":
-        cmd = ["codex", "mcp", "add", "beehaus", "--", *cmd_prefix, "serve"]
+        # Codex starts the server without these variables, and then Beehaus would not find its settings.
+        places = [part for name, value in _moved_settings().items() for part in ("--env", f"{name}={value}")]
+        cmd = ["codex", "mcp", "add", "beehaus", *places, "--", *cmd_prefix, "serve"]
     else:
         raise ValueError(f"unsupported agent for automatic registration: {agent}")
 
@@ -438,7 +440,7 @@ def _atomic_write_text(target: Path, content: str, mode: int | None = None) -> N
 
 
 def claude_settings_path(home: Path | None = None) -> Path:
-    return (home or home_dir()) / ".claude" / "settings.json"
+    return claude_config_dir(home) / "settings.json"
 
 
 def install_recall_hook(

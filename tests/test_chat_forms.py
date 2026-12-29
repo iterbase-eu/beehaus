@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -13,7 +14,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from beehaus import config, extract, guards, notices, policy, search, sources, writer
+from beehaus import cli, config, extract, guards, notices, policy, register, search, sources, writer
 
 OCTOBER = 1_791_972_000  # 14 October 2026
 
@@ -150,6 +151,39 @@ class CodexTest(ChatFormsCase):
         self.assertEqual(self.find(cfg, "SameSite cookie"), [])
         self.assertNotIn(b"SameSite", (self.data / "index.db").read_bytes())
 
+    def test_a_forgotten_chat_stays_forgotten_in_the_archive_and_back(self) -> None:
+        name = "rollout-2026-10-14T10-00-00-a1"
+        active, archive = self.codex / name, self.home / ".codex" / "archived_sessions" / name
+        cfg = self.settings("codex-chats")
+        for before, after in ((active, archive), (archive, active)):
+            for ending in (".jsonl", ".jsonl.zst"):
+                with self.subTest(after=after.parent.name, ending=ending):
+                    first = self.put(before.with_name(name + ".jsonl"), self.CHAT)
+                    self.refresh(cfg)
+                    policy.forget_path(self.data, first, roots=[cfg["sources"][0]["root"]])
+                    first.unlink()
+                    moved = self.put(after.with_name(name + ending), self.CHAT if ending == ".jsonl" else zst(self.CHAT))
+                    self.refresh(cfg)
+                    self.assertEqual(self.find(cfg, "SameSite cookie"), [])
+                    self.assertEqual(policy.unforget_path(self.data, moved, roots=[cfg["sources"][0]["root"]]), [])
+                    self.refresh(cfg)
+                    self.assertEqual(len(self.find(cfg, "SameSite cookie")), 1)
+                    moved.unlink()
+
+    def test_an_empty_file_a_link_or_a_folder_does_not_hide_the_compressed_chat(self) -> None:
+        packed = self.put(self.codex / "rollout-a1.jsonl.zst", zst(self.CHAT))
+        plain = self.codex / "rollout-a1.jsonl"
+        cfg = self.settings("codex-chats")
+        for make, remove in (
+            (lambda: plain.write_bytes(b""), plain.unlink),
+            (lambda: plain.symlink_to(packed), plain.unlink),
+            (plain.mkdir, plain.rmdir),
+        ):
+            make()
+            self.refresh(cfg)
+            self.assertEqual([hit["path"] for hit in self.find(cfg, "SameSite cookie")], [str(packed)])
+            remove()
+
     def test_unforget_takes_the_present_name_of_the_file(self) -> None:
         plain = self.put(self.codex / "rollout-a1.jsonl", self.CHAT)
         cfg = self.settings("codex-chats")
@@ -225,7 +259,12 @@ class OldSettingsTest(ChatFormsCase):
                     "kind": "codex",
                     **chat,
                     "include_dirs": ["sessions", "archived_sessions"],
-                    "include_patterns": ["sessions/*.jsonl", "sessions/**/*.jsonl"],
+                    "include_patterns": [
+                        "sessions/*.jsonl",
+                        "sessions/**/*.jsonl",
+                        "archived_sessions/*.jsonl",
+                        "archived_sessions/**/*.jsonl",
+                    ],
                 },
                 {
                     "id": "gemini-cli-chats",
@@ -252,6 +291,35 @@ class OldSettingsTest(ChatFormsCase):
         self.assertEqual(len(self.find(cfg, "SameSite cookie")), 1)
         self.assertEqual(len(self.find(cfg, "footer color")), 1)
 
+    def test_what_was_changed_by_hand_stays(self) -> None:
+        path = self.old_settings()
+        chat = codex_chat("Kept out", "pelican")
+        self.put(self.codex / "rollout-a1.jsonl", codex_chat("Wanted", "pelican"))
+        self.put(self.home / ".codex" / "archived_sessions" / "rollout-b1.jsonl", chat)
+        old = json.loads(path.read_text())
+        old["sources"][0]["include_dirs"] = ["sessions"]
+        path.write_text(json.dumps(old))
+        config.save_config(config.load_config())
+        cfg = config.load_config()
+        self.assertEqual(cfg["sources"][0]["include_dirs"], ["sessions"])
+        self.refresh(cfg)
+        self.assertEqual([hit["title"] for hit in self.find(cfg, "pelican")], ["Wanted [shop]"])
+        old["sources"][0].update(root=f"{self.home}/.codex/sessions", include_patterns=["*.jsonl"], include_dirs=None)
+        path.write_text(json.dumps(old))
+        cfg = config.load_config()
+        self.refresh(cfg)
+        self.assertEqual([hit["title"] for hit in self.find(cfg, "pelican")], ["Wanted [shop]"])
+
+    def test_odd_values_end_in_one_sentence(self) -> None:
+        path = self.old_settings()
+        good = json.loads(path.read_text())
+        for key, value in (("include_patterns", [1]), ("include_patterns", 5), ("include_patterns", {"a": 1}), ("include_dirs", 5)):
+            with self.subTest(key=key, value=value):
+                bad = {**good, "sources": [{**good["sources"][0], key: value}]}
+                path.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(config.ConfigError, "malformed source entry"):
+                    config.load_config()
+
     def test_loading_changes_neither_the_file_nor_other_sources(self) -> None:
         path = self.old_settings()
         before = path.read_bytes()
@@ -264,6 +332,60 @@ class OldSettingsTest(ChatFormsCase):
         first = config.chat_files("codex-chats")
         first["include_patterns"].append("x")
         self.assertNotIn("x", config.chat_files("codex-chats")["include_patterns"])
+
+
+class MovedFoldersTest(ChatFormsCase):
+    def setup_quietly(self, *arguments: str) -> dict:
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(cli.main(["setup", "--yes", "--no-note", *arguments]), 0)
+        return config.load_config()
+
+    def test_setup_finds_the_usual_and_the_moved_folder(self) -> None:
+        self.put(self.codex / "rollout-a1.jsonl", codex_chat("Usual place", "pelican"))
+        work = self.home / "work"
+        said = json.dumps({"type": "user", "message": {"role": "user", "content": "pelican in Claude Code"}}) + "\n"
+        self.put(work / "claude" / "projects" / "-shop" / "a.jsonl", said)
+        self.put(work / "codex" / "sessions" / "2026" / "rollout-b1.jsonl.zst", zst(codex_chat("Moved", "pelican")))
+        self.put(
+            work / "gemini" / ".gemini" / "tmp" / "shop" / "chats" / "session-a.jsonl",
+            gemini_line(id="1", type="user", content="pelican in Gemini CLI"),
+        )
+        env = {
+            "CLAUDE_CONFIG_DIR": str(work / "claude"),
+            "CODEX_HOME": str(work / "codex"),
+            "GEMINI_CLI_HOME": str(work / "gemini"),
+        }
+        with mock.patch.dict(os.environ, env):
+            cfg = self.setup_quietly()
+        self.assertEqual(
+            [source["id"] for source in cfg["sources"]],
+            ["codex-chats", "claude-chats-moved", "codex-chats-moved", "gemini-cli-chats-moved"],
+        )
+        self.assertEqual(len(self.find(cfg, "pelican")), 4)
+        self.assertEqual(self.setup_quietly()["sources"], cfg["sources"])
+
+    def test_a_variable_that_names_the_usual_folder_adds_nothing(self) -> None:
+        self.put(self.codex / "rollout-a1.jsonl", CodexTest.CHAT)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex") + "/", "CLAUDE_CONFIG_DIR": " "}):
+            self.assertEqual([source["id"] for source in self.setup_quietly()["sources"]], ["codex-chats"])
+
+    def test_codex_and_the_lines_to_paste_say_where_the_settings_are(self) -> None:
+        places = {"XDG_CONFIG_HOME": "/a/config", "XDG_DATA_HOME": "/a/data"}
+        with mock.patch.object(register.shutil, "which", return_value=None):
+            with mock.patch.dict(os.environ, places):
+                command = register.register_agent("codex", "/bin/beehaus")["command"]
+                snippet = json.loads(register.mcp_json_snippet("/bin/beehaus"))
+            with mock.patch.dict(os.environ):
+                for name in places:
+                    del os.environ[name]
+                usual_command = register.register_agent("codex", "/bin/beehaus")["command"]
+                usual_snippet = json.loads(register.mcp_json_snippet("/bin/beehaus"))
+        start = ["codex", "mcp", "add", "beehaus"]
+        where = ["--env", "XDG_CONFIG_HOME=/a/config", "--env", "XDG_DATA_HOME=/a/data"]
+        self.assertEqual(command, [*start, *where, "--", "/bin/beehaus", "serve"])
+        self.assertEqual(usual_command, [*start, "--", "/bin/beehaus", "serve"])
+        self.assertEqual(snippet["mcpServers"]["beehaus"]["env"], places)
+        self.assertNotIn("env", usual_snippet["mcpServers"]["beehaus"])
 
 
 class GeminiTest(ChatFormsCase):
@@ -370,6 +492,73 @@ class GeminiTest(ChatFormsCase):
         self.assertEqual([hit["path"] for hit in self.find(cfg, "teal footer")], [str(new)])
 
 
+    def test_a_file_with_only_its_first_line_does_not_hide_the_old_chat(self) -> None:
+        message = {"id": "1", "type": "user", "content": "Where is the teal footer?"}
+        old = self.put(self.gemini / "session-a.json", json.dumps({**META, "messages": [message]}))
+        cfg = self.settings("gemini-cli-chats")
+        self.refresh(cfg)
+        new = self.put(self.gemini / "session-a.jsonl", gemini_line(**META))
+        self.refresh(cfg)
+        self.assertEqual([hit["path"] for hit in self.find(cfg, "teal footer")], [str(old)])
+        self.put(new, gemini_line(**META) + gemini_line(**message), OCTOBER + 60)
+        self.refresh(cfg)
+        self.assertEqual([hit["path"] for hit in self.find(cfg, "teal footer")], [str(new)])
+
+
+class SubagentsAndProjectsTest(ChatFormsCase):
+    ID = "0a1b2c3d-1111-4222-8333-444455556666"
+
+    def test_forgetting_a_chat_covers_the_chats_of_its_subagents(self) -> None:
+        claude = self.home / ".claude" / "projects" / "-work-shop"
+
+        def said(text: str) -> str:
+            return json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+
+        def gemini(text: str) -> str:
+            return gemini_line(id="1", type="user", content=text)
+
+        cfg = self.settings("claude-chats", "gemini-cli-chats")
+        for main, sub, other, chat in (
+            (claude / f"{self.ID}.jsonl", claude / self.ID / "subagents" / "agent-1.jsonl", claude / "b.jsonl", said),
+            (
+                self.gemini / "session-2026-10-14T10-00-0a1b2c3d.jsonl",
+                self.gemini / self.ID / "s2.jsonl",
+                self.gemini / "session-2026-10-14T10-00-ffffffff.jsonl",
+                gemini,
+            ),
+        ):
+            with self.subTest(main=main.name):
+                for path in (main, sub, other):
+                    self.put(path, chat(f"teal footer in {path.name}"))
+                self.refresh(cfg)
+                self.assertEqual(len(self.find(cfg, "teal footer")), 3)
+                policy.forget_path(self.data, main, roots=[source["root"] for source in cfg["sources"]])
+                self.assertEqual([hit["path"] for hit in self.find(cfg, "teal footer")], [str(other)])
+                self.put(sub.with_name("later.jsonl"), chat("teal footer, later"))
+                self.refresh(cfg)
+                self.assertEqual([hit["path"] for hit in self.find(cfg, "teal footer")], [str(other)])
+                other.unlink()
+
+    def test_a_project_may_have_any_name(self) -> None:
+        names = ("shop", "build", "data", "history", "target", "vendor", "backup", "tmp", "external-secrets", "credentials-api")
+        said = json.dumps({"type": "user", "message": {"role": "user", "content": "teal footer"}}) + "\n"
+        for name in names:
+            chats = self.home / ".gemini" / "tmp" / name / "chats"
+            self.put(chats / "session-a.jsonl", gemini_line(id="1", type="user", content="teal footer"))
+            self.put(self.home / ".claude" / "projects" / f"-Users-anna-{name}" / "a.jsonl", said)
+        cfg = self.settings("claude-chats", "gemini-cli-chats")
+        self.assertEqual(self.refresh(cfg)["indexed"], 2 * len(names))
+        path = self.home / ".claude" / "projects" / "-Users-anna-external-secrets" / "a.jsonl"
+        read = guards.read_guarded(str(path), session=None, registry=cfg, db_dir=self.data, require_session=False)
+        self.assertEqual(read["content"], "teal footer")
+
+    def test_a_chat_file_with_the_name_of_a_secret_stays_out(self) -> None:
+        said = json.dumps({"type": "user", "message": {"role": "user", "content": "teal footer"}}) + "\n"
+        for name in ("my-secrets.jsonl", "credentials.jsonl", "a.jsonl.bak"):
+            self.put(self.home / ".claude" / "projects" / "-work-shop" / name, said)
+        self.assertEqual(self.refresh(self.settings("claude-chats"))["indexed"], 0)
+
+
 class NoticesTest(ChatFormsCase):
     def warnings(self, cfg: dict) -> list[str]:
         self.refresh(cfg)
@@ -388,12 +577,12 @@ class NoticesTest(ChatFormsCase):
         )
 
     def test_chats_with_an_ending_nobody_knows(self) -> None:
-        for number in range(notices.MIN_UNKNOWN):
+        for number in range(notices.MIN_UNREADABLE):
             self.put(self.codex / f"rollout-{number}.jsonl.br", b"\x01\x02")
         cfg = self.settings("codex-chats")
         self.assertEqual(
             self.warnings(cfg),
-            ["Codex has 3 chats in a form that this version of Beehaus cannot read (.jsonl.br). An update may help."],
+            ["Codex has 3 chats that this version of Beehaus cannot read (.jsonl.br). An update may help."],
         )
         self.assertEqual(self.status(cfg)["skipped_files"], 3)
 
@@ -410,7 +599,7 @@ class NoticesTest(ChatFormsCase):
         cfg = self.settings("codex-chats")
         self.assertEqual(self.warnings(cfg), [])
         for number in range(9):
-            new_form = json.dumps({"kind": "new form", "body": number}) + "\n"
+            new_form = json.dumps({"kind": "new form", "body": str(number) * notices.MIN_BYTES}) + "\n"
             self.put(self.codex / f"rollout-new-{number}.jsonl", new_form, OCTOBER + 1000 + number)
         expected = [
             "Beehaus found no text in 9 of the 10 newest Codex chats. Their form may have changed. "
@@ -421,7 +610,8 @@ class NoticesTest(ChatFormsCase):
 
     def test_a_few_empty_chats_are_normal(self) -> None:
         for number in range(notices.MIN_WITHOUT_TEXT + 3):
-            self.put(self.codex / f"rollout-{number}.jsonl", "{}\n", OCTOBER + 2 * number)
+            large = "{}\n" * notices.MIN_BYTES
+            self.put(self.codex / f"rollout-{number}.jsonl", large, OCTOBER + 2 * number)
             if number % 4 == 0:
                 self.put(self.codex / f"rollout-good-{number}.jsonl", codex_chat(f"Question {number}", "Answer"))
         self.put(self.codex / "rollout-last.jsonl", CodexTest.CHAT, OCTOBER + 100)
@@ -445,11 +635,64 @@ class NoticesTest(ChatFormsCase):
         cfg = self.settings("codex-chats")
         self.refresh(cfg)
         with mock.patch.object(writer, "extract_from_binary_stream", side_effect=AssertionError("read again")):
-            for by_hand in (False, True):
-                self.assertTrue(self.refresh(cfg, retry_remembered=by_hand)["complete"])
+            self.assertTrue(self.refresh(cfg)["complete"])
         self.put(empty, CodexTest.CHAT.replace(b'"id": "a1"', b'"id": "a2"'), OCTOBER + 60)
         self.refresh(cfg)
         self.assertEqual(len(self.find(cfg, "SameSite cookie")), 1)
+
+    def test_a_chat_that_is_no_longer_in_the_list_of_imports_comes_back_with_a_refresh_by_hand(self) -> None:
+        imports = self.home / ".codex" / "external_agent_session_imports.json"
+        self.put(imports, '{"records": [{"imported_thread_id": "a1"}]}')
+        self.put(self.codex / "rollout-a1.jsonl", CodexTest.CHAT)
+        cfg = self.settings("codex-chats")
+        self.assertEqual(self.refresh(cfg)["indexed"], 0)
+        imports.unlink()
+        self.assertEqual(self.refresh(cfg, retry_remembered=True)["indexed"], 1)
+
+    def test_notes_in_the_folder_of_an_agent_are_no_chats(self) -> None:
+        for number in range(4):
+            self.put(self.home / ".claude" / "projects" / "-shop" / "memory" / f"session-{number}.md", "note")
+            self.put(self.home / ".claude" / "projects" / "-shop" / "tool-results" / f"session-{number}.json", "{}")
+            self.put(self.home / ".gemini" / "antigravity" / "brain" / f"b{number}" / "rollout-plan.md", "plan")
+            self.put(self.home / ".gemini" / "tmp" / "shop" / "logs" / f"session-{number}.log", "log")
+            self.put(self.codex / f"rollout-{number}.md", "note")
+        cfg = self.settings("claude-chats", "codex-chats", "antigravity-chats", "gemini-cli-chats")
+        self.assertEqual(self.warnings(cfg), [])
+        self.assertEqual(self.status(cfg)["skipped_files"], 0)
+
+    def test_chats_that_were_opened_and_never_used_are_normal(self) -> None:
+        self.put(self.gemini / "session-good.jsonl", gemini_line(id="1", type="user", content="Hello"))
+        for number in range(9):
+            self.put(self.gemini / f"session-{number}.jsonl", gemini_line(**META), OCTOBER + 60 + number)
+        self.assertEqual(self.warnings(self.settings("gemini-cli-chats")), [])
+
+    def test_damaged_compressed_chats_are_named(self) -> None:
+        for number in range(notices.MIN_UNREADABLE):
+            self.put(self.codex / f"rollout-{number}.jsonl.zst", zst(CodexTest.CHAT)[:-9])
+        self.assertEqual(
+            self.warnings(self.settings("codex-chats")),
+            ["Codex has 3 chats that this version of Beehaus cannot read (.jsonl.zst). An update may help."],
+        )
+
+    def test_who_said_no_is_not_asked_by_every_status(self) -> None:
+        self.put(self.codex / "rollout-a1.jsonl", CodexTest.CHAT)
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(cli.main(["setup", "--yes", "--no-chats", "--no-index"]), 0)
+        cfg = config.load_config()
+        self.assertEqual(cfg["declined_chats"], ["codex-chats"])
+        self.assertEqual(self.warnings(cfg), [])
+        self.put(self.gemini / "session-a.jsonl", gemini_line(id="1", type="user", content="Hello"))
+        self.assertEqual(len(self.warnings(cfg)), 1)
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(cli.main(["setup", "--yes", "--no-index"]), 0)
+        self.assertNotIn("declined_chats", config.load_config())
+
+    def test_a_forgotten_agent_is_not_named(self) -> None:
+        self.put(self.gemini / "session-a.jsonl", gemini_line(id="1", type="user", content="Hello"))
+        cfg = self.settings("codex-chats")
+        self.refresh(cfg)
+        policy.forget_path(self.data, self.home / ".gemini", roots=[str(self.home)])
+        self.assertEqual(self.warnings(cfg), [])
 
     def test_status_works_before_the_first_index(self) -> None:
         self.put(self.codex / "rollout-a1.jsonl", CodexTest.CHAT)

@@ -31,6 +31,8 @@ Validate and add a project folder to `config.json`, then refresh the index.
 
 - `folder` (required): Folder path to add.
 
+Subfolders with one of these names are left out, because they mostly hold copies, downloads or the output of programs: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `.cache`, `tmp`, `.venv`, `venv`, `__pycache__`, `.next`, `.nuxt`, `.codex-worktrees`, `worktrees`, `.pytest_cache`, `.mypy_cache`, `.tox`, `scratch`, `history`, `backup`, `backups`, `data` (but not `docs/data`), and the private folders `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker` and `.password-store`. You can add names to `deny_segments` in `config.json`. The rule is not for the chats of your agents, where these are names of projects.
+
 ### `beehaus remove`
 
 Remove a configured project folder from `config.json`, then rebuild and vacuum the index immediately.
@@ -173,16 +175,16 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
   - `$XDG_DATA_HOME/beehaus-app/<version>` (default `~/.local/share/beehaus-app/<version>`): the program.
   - `$XDG_DATA_HOME/beehaus-app/installed.json`: the list of every file that `install.sh` wrote and every folder that was missing before. Updates and `beehaus uninstall` go by it. A folder goes only when it is empty.
   - `~/.local/bin/beehaus`: the command. It starts the Python that was found during installation, or another one if that is gone.
-- **Agent chat sources (read-only)**:
+- **Agent chat sources (read-only)**. These are the usual places. If `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GEMINI_CLI_HOME` names another folder when you run `beehaus setup`, the chats there are found as well:
   - Claude Code: `~/.claude/projects` (`.jsonl`)
-  - Codex: `~/.codex/sessions` and `~/.codex/archived_sessions` (`.jsonl`, and `.jsonl.zst` once nobody used the chat for a week). If both are there, the `.jsonl` counts.
+  - Codex: `~/.codex/sessions` and `~/.codex/archived_sessions` (`.jsonl`, and `.jsonl.zst` if Codex has compressed the chat). If there is a chat in both, the `.jsonl` counts.
   - Antigravity: `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`
   - Gemini CLI: `~/.gemini/tmp/*/chats/session-*.jsonl`, chats of its subagents in `~/.gemini/tmp/*/chats/*/*.jsonl`, and `session-*.json` from before April 2026
 - **Agent standing orders (optional, added when connecting an agent unless `--no-note` is set)**:
   - Claude Code: `$CLAUDE_CONFIG_DIR/CLAUDE.md` (default `~/.claude/CLAUDE.md`).
   - Codex: `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`; skipped if `AGENTS.override.md` exists there).
 - **Optional Claude Code recall hook**:
-  - `~/.claude/settings.json` (modified only if you enable recall during setup, keeping all other bytes and hooks intact).
+  - `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`, modified only if you enable recall during setup, keeping all other bytes and hooks intact).
 
 ## Connect another MCP agent
 
@@ -199,7 +201,7 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
 }
 ```
 
-When you run `beehaus setup` without connecting an agent, it prints this snippet with your installed `beehaus` path already filled in. The server speaks JSON-RPC 2.0 over stdio, one message per line, and requires no environment variables or network access.
+When you run `beehaus setup` without connecting an agent, it prints this snippet with your installed `beehaus` path already filled in. The server speaks JSON-RPC 2.0 over stdio, one message per line, and needs no network access. If you set `XDG_CONFIG_HOME` or `XDG_DATA_HOME`, the server needs them too, so the snippet contains them.
 
 So the agent remembers to use Beehaus in a long chat, paste this note into its file for standing instructions (for Antigravity and Gemini CLI, `~/.gemini/GEMINI.md`):
 
