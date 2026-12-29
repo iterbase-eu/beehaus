@@ -89,6 +89,31 @@ DEFAULT_SECRET_NAMES = [
     "auth.json",
 ]
 
+# Which files in the folder of an agent are chats. Codex compresses a chat that nobody used for a week
+# (.jsonl.zst), Gemini CLI wrote .json until April 2026. An older config.json still has the patterns of
+# its time, so load_config takes them from here.
+_CHAT_FILES: dict[str, dict[str, list[str]]] = {
+    "claude-chats": {},
+    "codex-chats": {
+        "include_dirs": ["sessions", "archived_sessions"],
+        "include_patterns": [
+            "sessions/*.jsonl",
+            "sessions/*.jsonl.zst",
+            "archived_sessions/*.jsonl",
+            "archived_sessions/*.jsonl.zst",
+        ],
+    },
+    "antigravity-chats": {"include_patterns": ["*/.system_generated/logs/transcript.jsonl"]},
+    "gemini-cli-chats": {
+        "include_patterns": ["*/chats/session-*.jsonl", "*/chats/session-*.json", "*/chats/*/*.jsonl"],
+    },
+}
+
+
+def chat_files(source_id: str) -> dict[str, list[str]]:
+    """Return the folders and patterns of a chat source that Beehaus made, nothing for any other."""
+    return {key: list(values) for key, values in _CHAT_FILES.get(source_id, {}).items()}
+
 
 def home_dir() -> Path:
     env_home = os.environ.get("HOME")
@@ -250,6 +275,8 @@ def load_config(cfg_dir: Path | None = None) -> dict[str, Any] | None:
             or not src["kind"]
         ):
             raise ConfigError(f"Beehaus config file {target} contains a malformed source entry.")
+        if src.get("transcript"):
+            src.update(chat_files(src["id"]))
     if not isinstance(cfg.get("registered"), dict):
         cfg["registered"] = {}
     return cfg

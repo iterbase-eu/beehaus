@@ -16,6 +16,7 @@ from typing import Any
 from .config import canonical_disk_path, validate_source_root
 from .guards import clean_highlighted_snippet
 from . import policy as _policy_mod
+from .notices import unreadable_chats, unsearched_chats
 from .policy import (
     ForgottenMatcher,
     compile_forgotten,
@@ -1617,6 +1618,7 @@ def internal_status(database: str | Path, registry: dict[str, Any]) -> dict[str,
     refresh_error = read_refresh_error(db_file.parent)
     if refresh_error:
         warnings.append(refresh_error)
+    warnings.extend(unsearched_chats(reg))
     if not db_file.exists():
         return {
             "schema_version": 1,
@@ -1637,6 +1639,7 @@ def internal_status(database: str | Path, registry: dict[str, Any]) -> dict[str,
         }
     db = connect(db_file)
     try:
+        warnings.extend(unreadable_chats(db, reg))
         meta = metadata(db)
         file_stat = db_file.stat()
         files_by_kind = dict(db.execute("SELECT kind, count(*) FROM documents GROUP BY kind"))

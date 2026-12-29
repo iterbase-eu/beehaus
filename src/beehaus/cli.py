@@ -7,6 +7,7 @@ from . import LAUNCHER_ARG_PREFIX, __version__, get_launcher_path, sanitize_sys_
 sanitize_sys_path()
 
 import argparse
+from contextlib import closing
 import errno
 import fcntl
 import json
@@ -38,6 +39,7 @@ from .config import (
 from .guards import GuardError, read_guarded
 from .installed import remove_script_install, script_install
 from .mcp_server import run_stdio_server
+from .notices import unreadable_chats
 from .policy import forget_path, forget_path_detailed, unforget_path
 from .recall import run_recall
 from .register import (
@@ -62,6 +64,7 @@ from .writer import (
     REFRESH_STALE_SECONDS,
     WriterBusyError,
     _record_refresh_failure,
+    connect,
     is_refresh_running,
     last_refresh_age_seconds,
     maybe_start_background_refresh,
@@ -562,6 +565,9 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             )
         else:
             print(f"Done. {_how_many(summary['indexed'], 'file')} in the index.")
+            with closing(connect(ddir / "index.db")) as db:
+                for sentence in unreadable_chats(db, cfg):
+                    print(escape_terminal_text(sentence))
             print()
             print(f'Try it: {_command_to_type()} search "{_first_question(ddir / "index.db", cfg)}"')
             if agents_to_register:

@@ -10,12 +10,24 @@ from typing import Any
 
 from .config import (
     canonical_disk_path,
+    chat_files,
     default_config,
     has_unsafe_filename_chars,
     home_dir,
     validate_source_root,
 )
-from .policy import ForgottenMatcher, compile_forgotten, compile_registry, policy, transcript_allows_json
+from .policy import (
+    ForgottenMatcher,
+    chat_endings,
+    compile_forgotten,
+    compile_registry,
+    has_chat_ending,
+    policy,
+    preferred_form,
+)
+
+# A file in the folder of an agent that is a chat by its name, but has an ending we do not know.
+_CHAT_NAME_RE = re.compile(r"(?:(?:rollout|session)-.+|.+\.jsonl)\.(?!tmp$|lock$|part$|bak$)[a-z0-9]+", re.IGNORECASE)
 
 
 def is_valid_utf8_str(value: str) -> bool:
@@ -37,7 +49,7 @@ def _real_root(path: str | Path) -> str:
     return resolved
 
 
-def _count_matching(source: dict[str, Any]) -> int:
+def count_chats(source: dict[str, Any]) -> int:
     root = Path(_real_root(source["root"]))
     if not root.is_dir():
         return 0
@@ -50,7 +62,7 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
     base = home or home_dir()
     return [
         {
-            "label": "Claude Code chats",
+            "agent": "Claude Code",
             "source": {
                 "id": "claude-chats",
                 "root": _real_root(base / ".claude" / "projects"),
@@ -61,7 +73,7 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
             },
         },
         {
-            "label": "Codex chats",
+            "agent": "Codex",
             "source": {
                 "id": "codex-chats",
                 "root": _real_root(base / ".codex"),
@@ -69,17 +81,11 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
                 "transcript": True,
                 "optional": True,
                 "visibility": "private",
-                "include_dirs": ["sessions", "archived_sessions"],
-                "include_patterns": [
-                    "sessions/*.jsonl",
-                    "sessions/**/*.jsonl",
-                    "archived_sessions/*.jsonl",
-                    "archived_sessions/**/*.jsonl",
-                ],
+                **chat_files("codex-chats"),
             },
         },
         {
-            "label": "Antigravity chats",
+            "agent": "Antigravity",
             "source": {
                 "id": "antigravity-chats",
                 "root": _real_root(base / ".gemini" / "antigravity" / "brain"),
@@ -88,11 +94,11 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
                 "optional": True,
                 "canonical_original": True,
                 "visibility": "private",
-                "include_patterns": ["*/.system_generated/logs/transcript.jsonl"],
+                **chat_files("antigravity-chats"),
             },
         },
         {
-            "label": "Gemini CLI chats",
+            "agent": "Gemini CLI",
             "source": {
                 "id": "gemini-cli-chats",
                 "root": _real_root(base / ".gemini" / "tmp"),
@@ -100,7 +106,7 @@ def chat_source_specs(home: Path | None = None) -> list[dict[str, Any]]:
                 "transcript": True,
                 "optional": True,
                 "visibility": "private",
-                "include_patterns": ["*/chats/session-*.json"],
+                **chat_files("gemini-cli-chats"),
             },
         },
     ]
@@ -112,11 +118,11 @@ def discover_chat_sources(home: Path | None = None) -> list[dict[str, Any]]:
         src = spec["source"]
         root = Path(src["root"])
         exists = root.is_dir()
-        count = _count_matching(src) if exists else 0
+        count = count_chats(src) if exists else 0
         discovered.append(
             {
                 "id": src["id"],
-                "label": spec["label"],
+                "label": f"{spec['agent']} chats",
                 "kind": src["kind"],
                 "root": src["root"],
                 "exists": exists,
@@ -186,7 +192,7 @@ def walk_source(
     paths: list[Path] = []
     exclusions: list[tuple[str, str]] = []
     is_transcript = bool(source.get("transcript"))
-    allows_json = transcript_allows_json(source) if is_transcript else False
+    endings = chat_endings(source) if is_transcript else ()
     include_dirs = set(source["include_dirs"]) if source.get("include_dirs") else None
     patterns = source.get("include_patterns")
     pattern_res = tuple(re.compile(fnmatch.translate(pat)) for pat in patterns) if patterns else ()
@@ -208,6 +214,7 @@ def walk_source(
             continue
 
         at_root = cur_dir == root_str
+        names = {entry.name for entry in entries} if is_transcript else set()
         subdirs: list[str] = []
         for entry in entries:
             name = entry.name
@@ -254,12 +261,15 @@ def walk_source(
                 inode=entry_ino,
             )
             if not verdict["ok"]:
-                exclusions.append((verdict["reason"], safe_utf8_str(epath)))
+                reason = verdict["reason"]
+                if is_transcript and verdict["code"] == "OUTSIDE_SOURCE" and _CHAT_NAME_RE.fullmatch(name):
+                    reason = "unknown-chat-form"
+                exclusions.append((reason, safe_utf8_str(epath)))
                 continue
             dot = name.rfind(".")
             suffix = name[dot:].lower() if 0 < dot < len(name) - 1 else ""
             if is_transcript:
-                ext_ok = suffix == ".jsonl" or (allows_json and suffix == ".json")
+                ext_ok = has_chat_ending(name, endings) and preferred_form(name) not in names
             else:
                 ext_ok = suffix in extensions
             if not ext_ok:

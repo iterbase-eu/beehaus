@@ -25,6 +25,7 @@ from .extract import (
     BASE_FILE_TIMEOUT_SECONDS,
     BinaryFileError,
     CHAT_MAX_BYTES,
+    LeftOutChat,
     ProcessingTimeout,
     READ_DOCUMENT_MAX_BYTES,
     READ_LINES_DEFAULT,
@@ -32,11 +33,12 @@ from .extract import (
     decode_text_bytes,
     extract_from_binary_stream,
     file_time_limit,
-    file_timeout_for_size,
+    file_timeout_for,
 )
 from .policy import is_forgotten, load_forgotten, policy, with_forgotten
 from .redact import redact_text
 from .writer import connect, open_file_nofollow_under_root
+from .zstd import ZstdError
 
 READ_FILE_TIMEOUT_SECONDS = BASE_FILE_TIMEOUT_SECONDS
 
@@ -621,7 +623,7 @@ def read_guarded(
             eff_timeout = (
                 float(read_timeout_seconds)
                 if read_timeout_seconds is not None
-                else file_timeout_for_size(st.st_size)
+                else file_timeout_for(Path(target), st.st_size)
             )
             with file_time_limit(eff_timeout):
                 if is_transcript and isinstance(idx_size, int) and idx_size > 0 and st.st_size > idx_size:
@@ -685,6 +687,10 @@ def read_guarded(
         raise
     except BinaryFileError as err:
         raise GuardError("BINARY_FILE", "file contains NUL characters and cannot be read as text") from err
+    except ZstdError as err:
+        raise GuardError("UNREADABLE", "the compressed chat is damaged") from err
+    except LeftOutChat as err:
+        raise GuardError("NOT_INDEXED", "path is not present in the current index") from err
     except ProcessingTimeout as err:
         raise GuardError(
             "READ_TIMEOUT",

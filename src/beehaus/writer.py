@@ -27,17 +27,19 @@ from .extract import (
     BASE_FILE_TIMEOUT_SECONDS,
     BinaryFileError,
     CHAT_MAX_BYTES,
+    LeftOutChat,
     ProcessingTimeout,
     READ_DOCUMENT_MAX_BYTES,
     extract,
     extract_from_binary_stream,
     file_time_limit,
-    file_timeout_for_size,
+    file_timeout_for,
     reset_extract_caches,
 )
 from .policy import compile_forgotten, compile_registry, is_forgotten, load_forgotten, policy, with_forgotten
 from .redact import redact_text
 from .sources import is_valid_utf8_str, safe_utf8_str, walk_source
+from .zstd import ZstdError
 
 REFRESH_FILE_TIMEOUT_SECONDS = BASE_FILE_TIMEOUT_SECONDS
 REMEMBERED_RETRY_SECONDS = 24.0 * 3600.0
@@ -51,7 +53,14 @@ SKIPPED_EXCLUSION_REASONS = frozenset({
     "file-error",
     "binary-nul",
     "file-too-large",
+    "damaged-chat",
+    "unknown-chat-form",
 })
+UNREADABLE_REASONS = {BinaryFileError: "binary-nul", ZstdError: "damaged-chat", LeftOutChat: "left-out-chat"}
+# Reading these files again gives the same result until they change, so a refresh leaves them alone.
+# In the last two there is no chat at all. There, not even a refresh by hand looks again.
+SETTLED_REASONS = frozenset({"binary-nul", "damaged-chat", "left-out-chat", "empty-transcript"})
+NO_CHAT_REASONS = frozenset({"left-out-chat", "empty-transcript"})
 
 CHUNK_CHARS = 3500
 CHUNK_OVERLAP = 400
@@ -707,8 +716,8 @@ def _should_skip_remembered(
     now_epoch: float,
     retry_remembered: bool,
 ) -> bool:
-    """Return True if a remembered slow or NUL file should be skipped on this refresh."""
-    if retry_remembered or entry is None:
+    """Return True if this refresh should leave out a remembered file: slow, unreadable or without text."""
+    if entry is None or (retry_remembered and entry.get("reason") not in NO_CHAT_REASONS):
         return False
     if tuple(entry["sig"]) != current_sig:
         return False
@@ -719,7 +728,7 @@ def _should_skip_remembered(
         return False
     if entry.get("reason") == "file-timeout":
         return current_timeout <= float(entry.get("timeout", 0.0)) + 1e-6
-    return entry.get("reason") == "binary-nul"
+    return entry.get("reason") in SETTLED_REASONS
 
 
 def _make_remembered_entry(
@@ -866,7 +875,7 @@ def update_database(
                 current_timeout = (
                     float(file_timeout_seconds)
                     if file_timeout_seconds is not None
-                    else file_timeout_for_size(linfo.st_size)
+                    else file_timeout_for(path, linfo.st_size)
                 )
                 cached_skip = prev_remembered.get(key)
                 if _should_skip_remembered(
@@ -951,7 +960,7 @@ def update_database(
                     current_timeout = (
                         float(file_timeout_seconds)
                         if file_timeout_seconds is not None
-                        else file_timeout_for_size(info.st_size)
+                        else file_timeout_for(path, info.st_size)
                     )
                     t_file_start = time.monotonic()
                     with file_time_limit(current_timeout):
@@ -969,6 +978,9 @@ def update_database(
 
                 if source.get("transcript") and not text.strip():
                     exclusions.append(("empty-transcript", safe_utf8_str(key)))
+                    new_remembered[key] = _make_remembered_entry(
+                        current_sig, "empty-transcript", current_timeout, now_epoch
+                    )
                     if old:
                         remove_chunks(db, old[0])
                         delete_doc_fts(db, old[0])
@@ -1049,7 +1061,8 @@ def update_database(
             try:
                 _process_one_file()
                 db.execute("RELEASE SAVEPOINT bh_file")
-            except BinaryFileError:
+            except tuple(UNREADABLE_REASONS) as exc:
+                unreadable = UNREADABLE_REASONS[type(exc)]
                 try:
                     db.execute("ROLLBACK TO SAVEPOINT bh_file")
                     db.execute("RELEASE SAVEPOINT bh_file")
@@ -1057,9 +1070,9 @@ def update_database(
                     pass
                 if current_sig is not None:
                     new_remembered[key] = _make_remembered_entry(
-                        current_sig, "binary-nul", current_timeout, now_epoch
+                        current_sig, unreadable, current_timeout, now_epoch
                     )
-                exclusions.append(("binary-nul", safe_utf8_str(key)))
+                exclusions.append((unreadable, safe_utf8_str(key)))
                 if old:
                     remove_chunks(db, old[0])
                     delete_doc_fts(db, old[0])

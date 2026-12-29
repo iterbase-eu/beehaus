@@ -12,8 +12,9 @@ import signal
 import threading
 import time
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterable, Iterator
 
+from . import zstd
 from .redact import redact_text
 
 _codex_imports: dict[Path, frozenset[str]] = {}
@@ -21,6 +22,10 @@ _codex_imports: dict[Path, frozenset[str]] = {}
 
 class BinaryFileError(ValueError):
     """Raised when a text file contains NUL characters after decoding."""
+
+
+class LeftOutChat(ValueError):
+    """Raised for a file that is no chat of the user with this agent: an imported copy, or a check by Codex."""
 
 
 class ProcessingTimeout(BaseException):
@@ -50,6 +55,16 @@ def file_timeout_for_size(
         return min(float(base_seconds), cap)
     raw = float(base_seconds) + (float(size_bytes) / (1024.0 * 1024.0)) * float(per_mb_seconds)
     return min(raw, cap)
+
+
+def is_compressed(path: Path) -> bool:
+    return path.name.lower().endswith(".zst")
+
+
+def file_timeout_for(path: Path, size_bytes: int | None) -> float:
+    """Return the time limit for a file. A compressed chat gets that of the largest chat, because its
+    size on the disk does not say how much text is in it."""
+    return file_timeout_for_size(TRANSCRIPT_MAX_BYTES if is_compressed(path) else size_bytes)
 
 
 @contextmanager
@@ -102,6 +117,9 @@ CODEX_WRAPPER_PREFIXES = (
     "<task-notification>",
     "# AGENTS.md",
 )
+
+# Gemini CLI writes these as if the user had said them: folders, date, output of hooks
+GEMINI_CONTEXT_PREFIXES = ("<session_context>", "<hook_context>")
 
 # Linear-time open/close tag patterns (never use dotall .*? across unmatched open tags)
 _UNTRUSTED_OPEN_RE = re.compile(
@@ -371,46 +389,76 @@ def _extract_content_texts(content: Any) -> list[str]:
     return []
 
 
-def _extract_gemini_cli_bytes(raw_bytes: bytes, name: str) -> tuple[str, str]:
-    raw = decode_text_bytes(raw_bytes[:TRANSCRIPT_MAX_BYTES])
-    try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError):
-        return _safe_utf8(name), ""
-    if not isinstance(data, dict):
-        return _safe_utf8(name), ""
-    messages = data.get("messages")
-    if not isinstance(messages, list):
-        return _safe_utf8(name), ""
-    pieces: list[str] = []
-    first_user = ""
-    for msg in messages:
-        if not isinstance(msg, dict):
-            continue
-        mtype = msg.get("type")
-        if mtype not in ("user", "gemini"):
-            continue
-        content = msg.get("content")
-        raw_parts = []
-        if isinstance(content, str):
-            raw_parts.append(content)
-        elif isinstance(content, list):
-            for part in content:
-                if isinstance(part, str):
-                    raw_parts.append(part)
-                elif isinstance(part, dict) and isinstance(part.get("text"), str):
-                    raw_parts.append(part["text"])
+def _gemini_texts(message: dict[str, Any], kind: str) -> list[str]:
+    """Return what was said in a message, without thoughts, tool calls and files."""
+    # displayContent is what the person typed. content may have whole files in it.
+    for field in ("displayContent", "content") if kind == "user" else ("content",):
+        content = message.get(field)
         kept = []
-        for part in raw_parts:
-            cleaned = _safe_utf8(_strip_untrusted(part))
-            if cleaned.strip():
+        for part in content if isinstance(content, list) else [content]:
+            text = part.get("text") if isinstance(part, dict) and not part.get("thought") else part
+            if isinstance(text, str) and (cleaned := _safe_utf8(_strip_untrusted(text))).strip():
                 kept.append(cleaned)
         if kept:
-            pieces.extend(kept)
-            if mtype == "user" and not first_user:
-                first_user = " ".join(p.strip() for p in kept)
-    title = _safe_utf8(_normalize_title(first_user) or name)
-    return title, _safe_utf8("\n".join(pieces))
+            return kept
+    return []
+
+
+def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
+    """Extract (title, text) from a Gemini CLI chat: one record with all messages, or one for each line.
+
+    Everything that was said stays, also if it was rewound or removed later. Each message counts once,
+    with its longest text: it grows while the model writes, and long ones are cut later.
+    """
+    said: dict[str, tuple[str, list[str]]] = {}
+    summary = ""
+
+    def keep(message: Any, kind: Any = None) -> None:
+        if not isinstance(message, dict):
+            return
+        kind = kind or message.get("type")
+        if kind not in ("user", "gemini"):
+            return
+        texts = _gemini_texts(message, kind)
+        if kind == "user" and " ".join(texts).lstrip().startswith(GEMINI_CONTEXT_PREFIXES):
+            return
+        identifier = message.get("id")
+        key = identifier if isinstance(identifier, str) else f"without id {len(said)}"
+        if sum(map(len, texts)) > sum(map(len, said.get(key, ("", []))[1])):
+            said[key] = (kind, texts)
+
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        patch, changed = record.get("$patch"), record.get("$set")
+        if isinstance(patch, dict):
+            updates = patch.get("updates")
+            for update in (patch, *(updates if isinstance(updates, list) else ())):
+                identifier = update.get("id") if isinstance(update, dict) else None
+                # For the user there is nothing new in a patch, only what was put around their words.
+                if isinstance(identifier, str) and said.get(identifier, ("",))[0] == "gemini":
+                    keep(update, "gemini")
+            continue
+        data = changed if isinstance(changed, dict) else record
+        if isinstance(data.get("summary"), str):
+            summary = _strip_untrusted(data["summary"]).strip() or summary
+        messages = data.get("messages")
+        for message in messages if isinstance(messages, list) else (data,):
+            keep(message)
+
+    questions = (" ".join(text.strip() for text in texts) for kind, texts in said.values() if kind == "user")
+    first = next((text for text in questions if not text.startswith(("/", "?"))), "")
+    title = _safe_utf8(_normalize_title(summary or first) or name)
+    return title, _safe_utf8("\n".join(text for _, texts in said.values() for text in texts))
+
+
+def _load_json(raw: bytes) -> Any:
+    try:
+        return json.loads(decode_text_bytes(raw))
+    except BinaryFileError:
+        raise
+    except (ValueError, RecursionError):
+        return None
 
 
 def _codex_import_ids(path: Path) -> frozenset[str]:
@@ -550,21 +598,9 @@ def _iter_decoded_jsonl_lines(stream: BinaryIO) -> Iterator[str]:
             text_stream.detach()
 
 
-def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple[str, str]:
-    """Extract (title, text) from an already-opened binary stream without reopening path."""
-    if kind in ("doc", "concept"):
-        return _safe_utf8(path.name), decode_text_bytes(stream.read(READ_DOCUMENT_MAX_BYTES))
-    if kind == "gemini-cli":
-        return _extract_gemini_cli_bytes(stream.read(TRANSCRIPT_MAX_BYTES), path.name)
-
-    pieces: list[str] = []
+def _jsonl_records(stream: BinaryIO) -> Iterator[dict[str, Any]]:
+    """Yield the JSON objects of a chat line by line, up to the size limit. Damaged lines are left out."""
     used = 0
-    claude_summary = ""
-    codex_cwd = ""
-    first_user_title = ""
-    agy_sys_brief = ""
-    agy_model_fallback = ""
-
     for line in _iter_decoded_jsonl_lines(stream):
         used += len(line.encode("utf8", errors="replace"))
         if used > TRANSCRIPT_MAX_BYTES:
@@ -573,13 +609,37 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
             value = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(value, dict):
-            continue
+        if isinstance(value, dict):
+            yield value
+
+
+def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple[str, str]:
+    """Extract (title, text) from an already-opened binary stream without reopening path.
+
+    Raise LeftOutChat if the file is not to be searched at all.
+    """
+    if kind in ("doc", "concept"):
+        return _safe_utf8(path.name), decode_text_bytes(stream.read(READ_DOCUMENT_MAX_BYTES))
+    if is_compressed(path):
+        stream = io.BytesIO(zstd.decompress(stream, TRANSCRIPT_MAX_BYTES))
+    if kind == "gemini-cli":
+        lines = path.name.lower().endswith(".jsonl")
+        records = _jsonl_records(stream) if lines else [_load_json(stream.read(TRANSCRIPT_MAX_BYTES))]
+        return _extract_gemini_cli(records, path.name)
+
+    pieces: list[str] = []
+    claude_summary = ""
+    codex_cwd = ""
+    first_user_title = ""
+    agy_sys_brief = ""
+    agy_model_fallback = ""
+
+    for value in _jsonl_records(stream):
         if kind == "codex":
             if value.get("type") == "session_meta":
                 payload = value.get("payload")
                 if _codex_excluded(payload, _codex_import_ids(path)):
-                    return _safe_utf8(path.name), ""
+                    raise LeftOutChat("not a chat of the user with Codex")
                 if isinstance(payload, dict) and isinstance(payload.get("cwd"), str) and payload["cwd"].strip():
                     codex_cwd = Path(payload["cwd"].strip()).name
                 continue
@@ -674,7 +734,10 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
 def extract(path: str | Path, kind: str) -> tuple[str, str]:
     target = Path(path)
     with target.open("rb") as stream:
-        return extract_from_binary_stream(stream, target, kind)
+        try:
+            return extract_from_binary_stream(stream, target, kind)
+        except LeftOutChat:
+            return _safe_utf8(target.name), ""
 
 
 def read_window(request: dict[str, Any]) -> tuple[int, int]:

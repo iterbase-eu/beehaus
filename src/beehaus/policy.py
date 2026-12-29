@@ -334,7 +334,8 @@ def unforget_path(
     with _forgotten_lock(db_dir, exclusive=True) as directory:
         assert directory is not None
         existing = _read_forgotten_unlocked(forgotten_file(directory), roots=eff_roots)
-        current = {p for p in existing if p != resolved and not same_path_identity(p, resolved)}
+        forms = all_forms(resolved)
+        current = {p for p in existing if p not in forms and not same_path_identity(p, resolved)}
         return _write_forgotten_unlocked(directory, current, roots=eff_roots)
 
 
@@ -373,8 +374,8 @@ class ForgottenMatcher:
         existing_file_inodes: dict[tuple[int, int], list[str]] = {}
         existing_ino_numbers: set[int] = set()
 
-        for raw in forgotten:
-            norm = raw.rstrip("/") or "/"
+        # A forgotten chat stays forgotten when its agent gives the file another ending.
+        for norm in {form for raw in forgotten for form in all_forms(raw.rstrip("/") or "/")}:
             exact_set.add(norm)
             folded_map.setdefault(fold_path_key(norm), []).append(norm)
             try:
@@ -576,11 +577,40 @@ def is_forgotten(
     )
 
 
-def transcript_allows_json(source: dict[str, Any]) -> bool:
-    patterns = source.get("include_patterns")
-    return bool(patterns) and any(
-        isinstance(pat, str) and pat.lower().endswith(".json") for pat in patterns
-    )
+_CHAT_ENDINGS = (".jsonl.zst", ".jsonl", ".json")
+
+
+def chat_endings(source: dict[str, Any]) -> tuple[str, ...]:
+    """Return the endings that chats of this source have. Without a pattern it is .jsonl alone."""
+    patterns = [pat.lower() for pat in source.get("include_patterns") or () if isinstance(pat, str)]
+    named = (end for end in _CHAT_ENDINGS if any(pat.endswith(end) for pat in patterns))
+    return tuple(dict.fromkeys((".jsonl", *named)))
+
+
+def has_chat_ending(name: str, endings: tuple[str, ...]) -> bool:
+    """Return True if a file is a chat by its ending. A name that is nothing but the ending is none."""
+    lower = name.lower()
+    return lower.endswith(endings) and lower not in endings
+
+
+def all_forms(path: str) -> tuple[str, ...]:
+    """Return the path and the names that an agent may give the same chat later.
+
+    Codex turns X.jsonl into X.jsonl.zst and back. Gemini CLI continues an old X.json as X.jsonl.
+    """
+    for ending in _CHAT_ENDINGS:
+        if path.lower().endswith(ending):
+            base = path[: -len(ending)]
+            return (path, *(base + other for other in _CHAT_ENDINGS if other != ending))
+    return (path,)
+
+
+def preferred_form(name: str) -> str | None:
+    """Return the file that counts instead of this one if both are in a folder."""
+    lower = name.lower()
+    if lower.endswith(".jsonl.zst"):
+        return name[: -len(".zst")]
+    return name + "l" if lower.endswith(".json") else None
 
 
 def _validated_sources(registry: dict[str, Any]) -> list[tuple[dict[str, Any], bool, str]]:
@@ -647,7 +677,7 @@ def compile_registry(registry: dict[str, Any]) -> tuple[Any, ...]:
                 source.get("visibility", "private"),
                 source["kind"],
                 bool(source.get("transcript")),
-                transcript_allows_json(source),
+                chat_endings(source),
                 bool(source.get("canonical_original")),
                 pattern_res,
                 include_dirs,
@@ -790,7 +820,7 @@ def policy(
                 if slash_pos != -1 and rel_str[:slash_pos] not in include_dirs:
                     continue
             if src[6]:
-                extension_ok = suffix == ".jsonl" or (src[7] and suffix == ".json")
+                extension_ok = has_chat_ending(name_lower, src[7])
             else:
                 extension_ok = suffix in extensions
             pattern_res = src[9]
