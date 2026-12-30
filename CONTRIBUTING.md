@@ -19,6 +19,8 @@ tests/run_linked.sh            # full suite with a symlinked TMPDIR
 python3 tests/bench.py         # 5,000-file speed benchmark
 ```
 
+To repeat the public retrieval measurement against plain SQLite BM25, download LongMemEval-S as shown at the top of `tests/longmemeval.py` and run `python3 tests/longmemeval.py longmemeval_s_cleaned.json` (or with `--together` for 50 questions per index). The script checks the file SHA-256 first, uses isolated temporary home folders, and reads short queries from `tests/longmemeval_words.jsonl`.
+
 ## Adding a key format
 
 Add one `KeySpec` row to `KEY_SPECS` in `src/beehaus/redact/formats.py`. Each row carries its kind label, prefix tuple, allowed character class, minimum length, and a synthetic example:
