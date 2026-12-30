@@ -13,7 +13,7 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 ## On the way out
 
 1. `mcp_server.py` talks to the agent, one JSON message per line. `cli.py` is the same for people.
-2. `search.py` has the staircase (`_relaxed_rungs`), the ranking (`_rerank`), the timeline and the status.
+2. `search.py` has the staircase (`_relaxed_rungs`, and `_heavy_enough` for its last step), the ranking (`_rerank`), the timeline and the status.
 3. `guards.py` does the checks before a file is opened, and puts the quote marks around everything that comes from a chat.
 
 ## The rest
@@ -24,7 +24,8 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 - `installed.py`: takes the program away again if `install.sh` put it there.
 - `notices.py`: the sentences in `status` about chats that are here but not searched, or that cannot be read. An agent that changes its files should not go unnoticed.
 - `recall.py`: the optional hints for Claude Code, at most three, in at most two seconds.
-- `bin/beehaus`: starts Python so that nothing from the current folder can slip into it. `tools/launcher.sh` does the same after an installation with `install.sh`.
+- `bin/beehaus`: starts Python so that nothing from the current folder can slip into it. `tools/launcher.sh` does the same after an installation with `install.sh`, and `scripts/beehaus.sh` in a plugin.
+- `.claude-plugin/`, `.agents/`, `plugin.json`, `mcp.json`, `gemini-extension.json`, `commands/` and `skills/`: this repository as a plugin for Claude Code and Codex and as an extension for Gemini CLI. `tests/real/plugin_run.py` tries them in the real programs, with a model that is not there.
 
 ## If you change something
 

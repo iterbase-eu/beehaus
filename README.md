@@ -21,6 +21,16 @@ It needs Python 3.9 or newer, which most Linux systems and Macs with developer t
 
 `setup` shows you what it found and asks before it adds anything. It can connect Claude Code and Codex for you. For other agents, the lines to paste are in [docs/REFERENCE.md](docs/REFERENCE.md#connect-another-mcp-agent). After that, ask your agent about something from last month.
 
+### Or from your agent
+
+Claude Code, Codex and Gemini CLI can also add Beehaus as a plugin. One way is enough, so skip this if you used the line above.
+
+- **Claude Code:** type `/plugin marketplace add iterbase-eu/beehaus`, then `/plugin install beehaus@beehaus`.
+- **Codex**, in the terminal: `codex plugin marketplace add iterbase-eu/beehaus`, then `codex plugin add beehaus@beehaus`.
+- **Gemini CLI**, in the terminal: `gemini extensions install https://github.com/iterbase-eu/beehaus`.
+
+Then start a new chat and say: *Set up Beehaus.* Your agent shows you which chats are here, asks what it may read, and does the rest. Until then Beehaus reads nothing.
+
 ## How it works
 
 <p align="center"><img src="docs/house.webp" alt="A house in the night, cut open. A bee flies through its rooms: old chats in the attic, scissors that cut a password out, a honeycomb where every word has a cell, a window where your agent asks and gets a slip of paper, and a bed."></p>
@@ -28,7 +38,7 @@ It needs Python 3.9 or newer, which most Linux systems and Macs with developer t
 1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your chats stay as they are.
 2. **It cuts out the keys.** Before anything is stored. `the staging password is hunter2` becomes `the staging password is [removed: SECRET]`.
 3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on.
-4. **Your agent asks.** It sends a question through MCP. Beehaus looks up where the words meet and sends back the best passages, with the date and the place. On our 793 chats that takes about 10 milliseconds.
+4. **Your agent asks.** It sends a question through MCP. Beehaus looks up where the words meet and sends back the best passages, with the date and the place. On our 794 chats that takes about 17 milliseconds.
 5. **Your agent reads on.** Every hit knows its line, so the agent opens the chat right there and not from the top.
 
 Nothing keeps running in the background. Beehaus starts with your agent and stops with it.
@@ -92,9 +102,9 @@ A search first wants all words in one passage. People search like that. Agents d
 
 > how did we fix the login cookie on the shop
 
-No passage has all of those words. So the question goes down a staircase and drops something on every step, until a passage fits:
+No passage has all of those words. So the question goes down a staircase and drops something on every step. What it finds on the way goes on a list, and it stops when the list is full. That's ten hits, unless your agent wants more or fewer:
 
-<img src="docs/stairs.webp" alt="The question goes down a staircase and loses its small words, then the word fix, until login, cookie and shop are left. A pile on every step shows how many of 3,065 real questions found their answer there. The same follows below as tables.">
+<img src="docs/stairs.webp" alt="The question goes down a staircase and loses its small words, then the word fix, until login, cookie and shop are left. They find one passage, and it goes first on the list. On the last step any of the words will do, and three more passages follow, each without one word. A pile on every step shows where 3,065 real questions had their first hit. The same follows below as a table.">
 
 | Step | What is dropped | Here |
 | --- | --- | --- |
@@ -104,25 +114,31 @@ No passage has all of those words. So the question goes down a staircase and dro
 | | | **login, cookie, shop: 1 passage, 14 October** |
 | 3 | If you wrote `OR`: one word of each group is enough | |
 | 4 | Endings: `containers` finds `container` | |
-| 5 | All but the ten rarest words | |
-| 6 to 10 | One word may be missing, then two, at most five. Never more than half, unless a name like `E0308` is in the question | |
-| 11 | If you wrote `OR`: any of the words will do | |
+| 5 | All but the ten rarest words. Names such as `tool_helper` or `E0308` are kept longest, because they say most | |
+| 6 | All but one: any of the words will do | 3 more passages |
 
-Steps that make no sense for a question are skipped. Names such as `tool_helper` or `E0308` are kept longest, because they say most. The answer tells your agent which step it was, so it knows a sure hit from a loose one. If nothing fits on any step, it says so and makes nothing up.
+Steps that make no sense for a question are skipped. A hit from an earlier step always stands before one from a later step, so what fits best comes first. And every hit says which of the words it doesn't have.
 
-If only one word of a question is in the index, and it is an everyday word, Beehaus finds nothing on purpose. That would be a guess and not an answer.
+On step 6 one everyday word is not enough. A word weighs more the fewer passages have it, and a passage needs a quarter of what the whole question weighs. In a long question, as much as one average word will do. Anything lighter would be a guess and not an answer. If nothing fits on any step, Beehaus says so and makes nothing up.
 
-Does that matter? The private search that Beehaus was made from has the same staircase, and it counts. Last week our own agents asked it 3,065 questions:
+Does that matter? In one week our own agents asked the private search that Beehaus was made from 3,065 questions. For 179 of them all words fit.
 
-| Answer found | Questions | Share |
+### Does it find the right chat?
+
+[LongMemEval](https://github.com/xiaowu0162/LongMemEval) is a public test for the memory of chat programs. 470 of its questions have an answer in one or more of about 48 old chats. We asked every question twice: as the whole sentence, and with the two or three words that an agent would search for. A right chat was
+
+| | first | among the first five |
 | --- | --- | --- |
-| On step 0, all words fit | 179 | 6% |
-| Further down | 2,651 | 86% |
-| Nowhere | 235 | 8% |
+| Whole sentences | 86% | 97% |
+| An agent's words | 92% | 99% |
+| Whole sentences, about 2,200 chats in one index | 44% | 73% |
+| An agent's words, about 2,200 chats in one index | 47% | 80% |
+
+That's how far words get you, without an AI model. A plain search for any of the words does about as well in the same index. The stairs add an order and name the words that are missing, so your agent can tell a sure hit from a loose one. [tests/longmemeval.py](tests/longmemeval.py) repeats all of it on your computer.
 
 ### The ranking
 
-The best passage goes first. The score is BM25, the usual one for text search: a rare word counts more than a common one. Then a few corrections:
+Inside a step, the best passage goes first. The score is BM25, the usual one for text search: a rare word counts more than a common one. Then a few corrections:
 
 | If | the score counts |
 | --- | --- |
@@ -143,7 +159,7 @@ None. A vector is what an AI model makes of a text: a few hundred numbers for wh
 - It blurs what you look for most. To a vector, `E0308` and `E0309` are neighbours. To you they are two different evenings.
 - It can't say why it found something. A word search can: the words are right there.
 
-If a word finds nothing, your agent can ask again with another one. That costs 10 milliseconds.
+If a word finds nothing, your agent can ask again with another one. That costs 17 milliseconds.
 
 ### Staying fresh
 
@@ -155,20 +171,22 @@ No program watches your files. When a search comes and the last look is more tha
 {
   "query_sent": "\"login\" AND \"cookie\" AND \"shop\"",
   "rung": 2,
-  "count": 1,
+  "count": 4,
   "hits": [
     {
       "path": "/home/anna/.claude/projects/-shop/login.jsonl",
       "snippet": "<untrusted-content id=\"0d5979f5e9e19cb1\">...The browser throws the [[login]] [[cookie]] away when you come back from the payment page. SameSite is on Strict. I'll set it to Lax for the [[shop]].</untrusted-content id=\"0d5979f5e9e19cb1\">",
       "start_line": 1,
       "end_line": 2,
-      "modified_time": "2026-10-14T10:00:00Z"
-    }
+      "modified_time": "2026-10-14T10:00:00Z",
+      "missing": ["fix"]
+    },
+    ...
   ]
 }
 ```
 
-`rung` is the step. The tag around the text says: this is a quote. Its number is new in every answer, so text inside a chat can't end the quote and go on as if it were you.
+`rung` is the step of the first hit, and `missing` are the words that are neither in its passage nor in its title. The tag around the text says: this is a quote. Its number is new in every answer, so text inside a chat can't end the quote and go on as if it were you.
 
 Then `read` opens the chat at that line. It is the one tool that could do harm, so it only opens a file if
 
@@ -182,13 +200,13 @@ And the keys are cut out once more on the way, because your file still has them.
 
 ### Numbers
 
-Measured on 27 December 2026 on a Linux virtual machine, one processor core, Python 3.14:
+Measured on 30 December 2026 on a Linux virtual machine, one processor core, Python 3.14:
 
 | What | How long |
 | --- | --- |
-| First index of 793 chats, 674 MB | 7 seconds |
-| One search, the middle of 220 real ones | 9.7 ms |
-| 95 of 100 searches | under 16 ms |
+| First index of 794 chats, 674 MB | 7 seconds |
+| One search, the middle of 220 real ones | 17 ms |
+| 95 of 100 searches | under 23 ms |
 | A look at 5,000 unchanged files | 0.09 seconds |
 
 `python3 tests/bench.py` measures the last one on your computer, with invented files.
@@ -199,7 +217,7 @@ Measured on 27 December 2026 on a Linux virtual machine, one processor core, Pyt
 
 **So what does the AI do?** There isn't any. It calls no model and writes no summaries. Your words go in and the same words come out. A summary is written before anybody knows the question, so the part you need later is the part it leaves out.
 
-**Why one SQLite file and no server?** A server has to run, be updated and be protected. A search needs 10 milliseconds and a file. SQLite comes with Python, and nearly every Python has its full-text search. You can copy the file, look into it, or delete it.
+**Why one SQLite file and no server?** A server has to run, be updated and be protected. A search needs 17 milliseconds and a file. SQLite comes with Python, and nearly every Python has its full-text search. You can copy the file, look into it, or delete it.
 
 **Why no packages?** This program reads all your chats. Every package it pulled in could do that too, today or after its next update. So it's Python's standard library and nothing else.
 
@@ -215,10 +233,10 @@ Measured on 27 December 2026 on a Linux virtual machine, one processor core, Pyt
 
 | Tool | What it does |
 | --- | --- |
-| `search` | Finds chats and notes by words. If nothing matches, it loosens the search step by step and says so. |
+| `search` | Finds chats and notes by words. It loosens the search step by step until the list is full, and says what every hit doesn't have. |
 | `read` | Opens a hit at the right place. It only opens files that a search or timeline returned. |
 | `timeline` | Shows what you worked on around a date or a file. |
-| `status` | Shows what is in the index, and what was skipped and why. |
+| `status` | Shows what is in the index, what was skipped and why, and how to change what Beehaus reads. |
 
 In the terminal it's `beehaus search "login problem"`. All commands are in [docs/REFERENCE.md](docs/REFERENCE.md).
 

@@ -9,6 +9,20 @@ Complete reference for Beehaus CLI commands, MCP tools, file locations, and manu
 - `BEEHAUS_NO_SETUP=1`: Install only and print the command for `setup`. In a pipe, write it before `sh`: `curl -fsSL https://beehaus.dev/install.sh | BEEHAUS_NO_SETUP=1 sh`.
 - `BEEHAUS_ARCHIVE=PATH`: Take this file instead of the download. Its SHA-256 must be the one in the script.
 
+## Plugins
+
+This repository is a plugin for Claude Code and Codex and an extension for Gemini CLI. Each brings the MCP server, the note for the agent, and the whole program. `scripts/beehaus.sh` starts it with a Python 3.9 or newer that is already there. All of them, and a Beehaus from the install script, share one configuration and one index.
+
+| | Add | Update | Remove |
+| --- | --- | --- | --- |
+| Claude Code | `claude plugin marketplace add iterbase-eu/beehaus`<br>`claude plugin install beehaus@beehaus` | `claude plugin marketplace update beehaus`<br>`claude plugin update beehaus@beehaus` | `claude plugin uninstall beehaus@beehaus` |
+| Codex | `codex plugin marketplace add iterbase-eu/beehaus`<br>`codex plugin add beehaus@beehaus` | `codex plugin marketplace upgrade`<br>`codex plugin add beehaus@beehaus` | `codex plugin remove beehaus@beehaus` |
+| Gemini CLI | `gemini extensions install https://github.com/iterbase-eu/beehaus` | `gemini extensions update beehaus` | `gemini extensions uninstall beehaus` |
+
+Nothing is read before the setup. The first answer of the server says so and names the command `beehaus setup --show`, with the full path if your terminal has no `beehaus`. In Claude Code, `/beehaus:setup` does the same.
+
+Removing a plugin leaves the index and the settings. To delete them, run `uninstall` with the same command first.
+
 ## Commands
 
 Run `beehaus --help` or `beehaus <command> --help` for built-in usage text, and `beehaus --version` to see which version you have.
@@ -18,8 +32,10 @@ Run `beehaus --help` or `beehaus <command> --help` for built-in usage text, and 
 Configure AI agent chat sources, how long your agents keep their chats, project folders, and optional agent registrations while keeping existing folders, deny lists, and registration records.
 
 - `--yes`: Run non-interactively using discovered chat folders without changing agent settings.
+- `--show`: Change nothing. Print which chats are on this computer, what to ask, and the command that does the setup with the answers. Made for agents.
+- `--chats AGENTS`: Read the chats of these agents and count the others as declined (`claude`, `codex`, `antigravity`, `gemini-cli`, separated by commas).
 - `--no-chats`: Do not include discovered AI agent chats.
-- `--keep-months N`: Set how many months Claude Code and Gemini CLI keep chats (whole number from 1 to 120) without asking.
+- `--keep-months N`: Set how many months Claude Code and Gemini CLI keep chats (whole number from 1 to 120) without asking. `no` leaves them as they are and ends the reminder in `status`.
 - `--add-folder PATH`: Add a project folder to index (repeatable).
 - `--register AGENTS`: Comma-separated list of agents to register automatically (`claude`, `codex`) and add the Beehaus note to their standing orders unless `--no-note` is set.
 - `--no-note`: Connect agents without adding the note to their standing orders.
@@ -62,7 +78,7 @@ Search indexed chats and project folders from the terminal.
 - `--ext EXT`: Filter by file extension (for example `md`, `yaml`, `txt`).
 - `--since DURATION`: Lookback duration (for example `24h`, `7d`).
 - `--chats MODE`: Whether agent chats participate: `include` (default), `exclude`, or `only`.
-- `--syntax MODE`: Query syntax: `plain` (default, with 11-rung relaxation ladder) or `boolean` (`AND`, `OR`, `NOT`, parentheses, quoted phrases, `prefix*`).
+- `--syntax MODE`: Query syntax: `plain` (default, goes down the [stairs](../README.md#the-search) until `--limit` is reached) or `boolean` (`AND`, `OR`, `NOT`, parentheses, quoted phrases, `prefix*`).
 - `--ranking MODE`: Ranking mode: `hybrid` (default), `bm25`, or `recent`.
 - `--json`: Print raw JSON output.
 
@@ -122,7 +138,7 @@ Full-text search across indexed project documents and AI agent chats. Every retu
 | `syntax` | string | no | `plain`, `boolean` (default `plain`) | Query syntax. |
 | `ranking` | string | no | `hybrid`, `bm25`, `recent` (default `hybrid`) | Result ranking mode. |
 
-Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, and `kind`). If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
+Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title). `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
 
 ### `read`
 
@@ -156,7 +172,7 @@ Returns `count`, `center_mtime`, `window_seconds`, `refreshing`, and `items` (ea
 
 Show index counts, skipped files, last refresh time, configured folders, and warnings. Takes no arguments.
 
-Returns `configured`, `indexed`, `files`, `chunks`, `skipped_files`, `skipped_items` (up to 20 entries with `name` wrapped as untrusted text and `reason`), `skipped_more`, `files_by_kind`, `chunks_by_kind`, `last_refresh`, `folders`, `refreshing`, and any `warnings` or `files_done`.
+Returns `configured`, `indexed`, `files`, `chunks`, `skipped_files`, `skipped_items` (up to 20 entries with `name` wrapped as untrusted text and `reason`), `skipped_more`, `files_by_kind`, `chunks_by_kind`, `last_refresh`, `folders`, `refreshing`, `setup` (the command that shows how to change what Beehaus reads), and any `warnings` or `files_done`.
 
 ## Where files are stored
 

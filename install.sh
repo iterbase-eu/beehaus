@@ -12,8 +12,8 @@
 # Run it again to update. "beehaus uninstall" removes everything again.
 # Everything is in functions, and only the last line starts them. So half a download does nothing.
 
-version=1.2.0
-sha256=2fc8138754021fcad2b39a5b5d2b5103b29a504aef0b5adf9b4382a9c390500d
+version=1.3.0
+sha256=79ddce09e84d8d00ee5b4a10b8597b6e18a7f44dce227ff755fb18f1977cef25
 url="https://github.com/iterbase-eu/beehaus/releases/download/v$version/beehaus-$version.tar.gz"
 
 say() {
