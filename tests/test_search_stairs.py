@@ -232,6 +232,30 @@ class SearchStairsTest(unittest.TestCase):
         for hit in r_title["results"]:
             self.assertNotIn("missing", hit)
 
+    def test_missing_names_the_five_rarest_words_of_a_long_question(self) -> None:
+        docs = {"right.md": "rarealpha rarebravo\n"}
+        docs.update({f"o{n}.md": f"oftenone oftentwo note{n}\n" for n in range(9)})
+        _, db_dir, reg = self.make_index(docs)
+        res = search.internal_search(
+            db_dir / "index.db",
+            {"query": "oftenone nowhere1 rarealpha nowhere2 oftentwo nowhere3 rarebravo nowhere4 nowhere5", "limit": 1},
+            reg,
+        )
+        self.assertEqual([Path(h["path"]).name for h in res["results"]], ["right.md"])
+        self.assertEqual(res["results"][0]["missing"], ["nowhere1", "nowhere2", "nowhere3", "nowhere4", "nowhere5"])
+
+    def test_answers_to_the_agent_waste_no_characters(self) -> None:
+        base, db_dir, reg = self.make_index({"cafe.md": "caf\u00e9 lait 100\u20ac\n"})
+        cfg_dir = base / "cfg"
+        config.save_config(reg, cfg_dir)
+        server = mcp_server.BeehausMcpServer(cfg_dir=cfg_dir, db_dir=db_dir)
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "cafe lait"}}}
+        reply = server.handle_message(json.dumps(call))
+        assert isinstance(reply, dict)
+        text = reply["result"]["content"][0]["text"]
+        self.assertIn("[[caf\u00e9]] [[lait]] 100\u20ac", text)
+        self.assertEqual(text, json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":")))
+
     def test_written_or_waives_floor(self) -> None:
         docs = {f"c{n:02d}.md": f"commonword item{n:02d}\n" for n in range(14)}
         _, db_dir, reg = self.make_index(docs, pad=16)

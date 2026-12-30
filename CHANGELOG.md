@@ -5,10 +5,11 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 ## 1.3.0
 
 - **The search goes on until the list is full.** Until now it stopped at the first step that found anything, and your agent often got a single chat, sometimes the wrong one. On a public test with 470 questions, a right chat is now among the first five for 97% of the whole sentences (1.2.0: 75%) and for 99% of the short searches (1.2.0: 93%).
-- **Every hit says what it doesn't have.** `missing` lists the search words that are neither in the passage nor in the title. In the terminal it stands behind the title: `(without: fix)`.
+- **Every hit says what it doesn't have.** `missing` lists the search words that are neither in the passage nor in the title, the five rarest at most. In the terminal it stands behind the title: `(without: fix)`.
 - The last six steps of the search became one: any of the words will do, but one everyday word of a longer question is not enough. `--ranking recent` takes the best hits of that step and then sorts them by time.
 - **Add Beehaus from your agent.** Claude Code, Codex and Gemini CLI can install it as a plugin. Then say "Set up Beehaus". The README has the lines.
 - `beehaus setup --show` prints which chats are here and what to ask, and changes nothing. `--chats claude,codex` picks agents without a question, and `--keep-months no` leaves the agents' settings alone.
+- Answers to your agent are written without spaces and without `\u00e9` for é. A full list of ten hits is longer than the old short one, and this saves about a fifth of it.
 - `python3 tests/longmemeval.py` repeats the test of the search on your computer.
 
 ## 1.2.0

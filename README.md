@@ -226,7 +226,7 @@ Measured on 30 December 2026 on a Linux virtual machine, one processor core, Pyt
 
 **Why MCP?** Because it's the one plug nearly every coding agent has. One index, and Codex can find what Claude Code did.
 
-**Why not simply grep?** Your agent can do that. But a chat file keeps a whole message on one line, and grep prints the whole line. We looked for "login" and "cookie" in our 793 chats: grep printed 4,783,110 characters, Beehaus answered with 7,237.
+**Why not simply grep?** Your agent can do that. But a chat file keeps a whole message on one line, and grep prints the whole line. We looked for "login" and "cookie" in our 794 chats: grep printed 4,783,110 characters, Beehaus answered with 8,056.
 
 ## What can my agent do with it?
 

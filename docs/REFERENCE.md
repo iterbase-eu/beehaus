@@ -138,7 +138,7 @@ Full-text search across indexed project documents and AI agent chats. Every retu
 | `syntax` | string | no | `plain`, `boolean` (default `plain`) | Query syntax. |
 | `ranking` | string | no | `hybrid`, `bm25`, `recent` (default `hybrid`) | Result ranking mode. |
 
-Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title). `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
+Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title, the five rarest at most). `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
 
 ### `read`
 

@@ -60,6 +60,7 @@ LAST_STEP = 6
 LAST_STEP_SHARE = 0.25
 LAST_STEP_MAX_PASSAGES = 20_000
 LAST_STEP_MAX_ROWS = 150
+MISSING_MAX = 5
 # A word counts as too common when more than half of all passages have it. In a small index that
 # would be nearly every word, so the rule starts at this many passages.
 RELAX_COMMON_MIN_CHUNKS = 20
@@ -1404,7 +1405,11 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
         if isinstance(row[12], str) and row[12]:
             item["section_heading"] = row[12]
         shown = _spaced(_plain(" ".join((row[14], item["heading"], row[1] or "", row[0])))) if weight else ""
-        if missing := [token for token, looks in forms if not any(look in shown for look in looks)]:
+        missing = [token for token, looks in forms if not any(look in shown for look in looks)]
+        if len(missing) > MISSING_MAX:  # in a long question the rarest ones say enough
+            rarest = sorted(missing, key=weight.__getitem__, reverse=True)[:MISSING_MAX]
+            missing = [token for token in missing if token in rarest]
+        if missing:
             item["missing"] = missing
         results.append(item)
 

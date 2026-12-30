@@ -56,7 +56,7 @@ TOOLS: list[dict[str, Any]] = [
             "Use it before you say you do not know something about their projects, before you ask them "
             "for a fact or a decision, and before you solve a problem that may be solved already. "
             "Returns ranked snippets with path, title, heading, start_line, end_line, modified_time, and kind. "
-            "missing lists the search words that a hit has neither in its passage nor in its title. "
+            "missing lists the search words that a hit has neither in its passage nor in its title, the five rarest at most. "
             "Only returned paths become readable with read in this server process. "
             f"{_PATH_UNTRUSTED_NOTE} {_TAG_ID_NOTE}"
         ),
@@ -276,8 +276,10 @@ def _validate_arguments(schema: dict[str, Any], arguments: Any) -> dict[str, Any
 
 
 def _tool_ok(payload: dict[str, Any]) -> dict[str, Any]:
+    # Without spaces and with real letters, because the person pays for every token the agent reads.
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return {
-        "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+        "content": [{"type": "text", "text": text}],
         "isError": False,
     }
 
