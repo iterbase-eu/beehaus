@@ -24,7 +24,7 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 - `installed.py`: takes the program away again if `install.sh` put it there.
 - `notices.py`: the sentences in `status` about chats that are here but not searched, or that cannot be read. An agent that changes its files should not go unnoticed.
 - `recall.py`: the optional hints for Claude Code, at most three, in at most two seconds.
-- `bin/beehaus`: starts Python so that nothing from the current folder can slip into it. `bin/launcher.sh` does the same after an installation with `install.sh`.
+- `bin/beehaus`: starts Python so that nothing from the current folder can slip into it. `tools/launcher.sh` does the same after an installation with `install.sh`.
 
 ## If you change something
 

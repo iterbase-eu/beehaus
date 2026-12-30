@@ -139,7 +139,12 @@ try:
     folders = {*old["folders"], *missing_folders(app), *missing_folders(os.path.dirname(launcher))}
     # Setup makes this one if it is missing. On the list, uninstall can take it away again.
     folders.update(missing_folders(os.path.dirname(settings)))
-    folders.update(os.path.dirname(path) for path in files if path != launcher)
+    for path in files:
+        if path != launcher:
+            folder = os.path.dirname(path)
+            while folder.startswith(app + os.sep):
+                folders.add(folder)
+                folder = os.path.dirname(folder)
     unfinished = {path + ".part" for path in files.union(old["files"], [list_file])}
     try:
         write_list(files.union(old["files"]))

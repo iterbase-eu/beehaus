@@ -47,6 +47,7 @@ from .register import (
     BeehausCommandError,
     SettingsFileError,
     agent_note_path,
+    beehaus_shell_command,
     check_install_command,
     detect_agent_binaries,
     install_agent_note,
@@ -58,7 +59,17 @@ from .register import (
     uninstall_recall_hook,
     unregister_agent,
 )
-from .retention import configure_setup_retention, keep_months_arg, note_uninstall_retention
+from .retention import (
+    DEFAULT_MONTHS,
+    MAX_MONTHS,
+    MIN_MONTHS,
+    RETENTION_AGENTS,
+    configure_setup_retention,
+    deletion_clause,
+    inspect_retention,
+    keep_months_arg,
+    note_uninstall_retention,
+)
 from .search import internal_search, internal_status
 from .sources import discover_chat_sources, make_folder_source
 from .writer import (
@@ -222,6 +233,13 @@ def safe_remove_beehaus_dir(target: Path) -> bool:
 
 
 _AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+_CHAT_ARG_KINDS = {
+    "claude": "claude",
+    "codex": "codex",
+    "antigravity": "antigravity",
+    "gemini-cli": "gemini-cli",
+    "gemini": "gemini-cli",
+}
 CONNECT_HELP_URL = "https://github.com/iterbase-eu/beehaus/blob/main/docs/REFERENCE.md#connect-another-mcp-agent"
 
 
@@ -323,7 +341,122 @@ def _ask_chat_sources(discovered: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return chosen
 
 
+def _cmd_setup_show() -> int:
+    """Print what chats are here and how to ask before running setup. Writes nothing."""
+    cdir = config_dir()
+    existing_cfg = load_config(cdir)
+    existing_roots = [
+        os.path.normpath(os.path.abspath(str(src["root"])))
+        for src in ((existing_cfg or {}).get("sources", []))
+        if isinstance(src, dict) and src.get("root")
+    ]
+    retention_asked = set((existing_cfg or {}).get("retention_asked") or ())
+    discovered = discover_chat_sources()
+
+    found: list[tuple[dict[str, Any], bool]] = []
+    missing: list[str] = []
+    active_kinds: set[str] = set()
+    for item in discovered:
+        real_root, _ = canonical_disk_path(item["root"])
+        already_read = any(same_path_identity(existing, real_root) for existing in existing_roots)
+        if already_read:
+            active_kinds.add(item["kind"])
+        if item["file_count"] > 0:
+            found.append((item, already_read))
+            active_kinds.add(item["kind"])
+        else:
+            missing.append(item["kind"])
+
+    need_retention = []
+    for agent in RETENTION_AGENTS:
+        if agent not in active_kinds or agent in retention_asked:
+            continue
+        state = inspect_retention(agent)
+        if not state.keeps_year:
+            need_retention.append(state)
+
+    cmd = beehaus_shell_command()
+
+    if found:
+        print("Chats found on this computer:")
+        for item, already_read in found:
+            name = item["label"].removesuffix(" chats")
+            status = "already read" if already_read else "not read yet"
+            print(
+                f"  {item['kind']} ({name}): {_how_many(item['file_count'], 'chat')} "
+                f"in {_short_path(item['root'])} ({status})"
+            )
+    if missing:
+        print(f"No chats found for: {', '.join(missing)}.")
+    if existing_roots:
+        print(f"To stop reading one of them: {cmd} remove FOLDER")
+
+    if need_retention:
+        print()
+        print(f"{deletion_clause(need_retention, possessive=True)}. Then nobody finds them any more.")
+
+    print()
+    print("Before running anything, ask the person:")
+    if found:
+        print("1. Which of these chats Beehaus should read (or none).")
+        if need_retention:
+            print(
+                "2. Whether to keep those chats longer, and if yes for how many months "
+                f"({MIN_MONTHS} to {MAX_MONTHS}, suggestion {DEFAULT_MONTHS}), or no to leave agent settings unchanged."
+            )
+            print("3. Whether they want to include any folders with notes.")
+        else:
+            print("2. Whether they want to include any folders with notes.")
+    else:
+        print("1. Whether they want to include any folders with notes (or set up Beehaus with no chats yet).")
+
+    print()
+    print("Then replace the words in the command below and run it:")
+    if found:
+        example = ",".join(item["kind"] for item, _ in found[:2])
+        print(f"  CHATS: one or more of the names listed (for example {example}), or --no-chats instead of --chats CHATS.")
+    else:
+        print("  CHATS: replace --chats CHATS with --no-chats.")
+    if need_retention:
+        print(f"  MONTHS: a whole number from {MIN_MONTHS} to {MAX_MONTHS}, or no.")
+    print('  Notes folders: add --add-folder "/path" once for each folder with notes, left out if there is none.')
+
+    if need_retention:
+        print(f"{cmd} setup --yes --chats CHATS --keep-months MONTHS")
+    else:
+        print(f"{cmd} setup --yes --chats CHATS")
+    return 0
+
+
 def _cmd_setup(args: argparse.Namespace) -> int:
+    if args.show:
+        return _cmd_setup_show()
+    chosen_chat_kinds: set[str] | None = None
+    if args.chats is not None:
+        if args.no_chats:
+            print("Cannot use --chats and --no-chats together.", file=sys.stderr)
+            return 2
+        if args.chats.strip() == "CHATS":
+            print(
+                "Replace CHATS with one or more chat agent names (for example claude,codex), "
+                "or use --no-chats instead. Nothing was changed.",
+                file=sys.stderr,
+            )
+            return 2
+        chosen_chat_kinds = set()
+        for raw_name in args.chats.split(","):
+            name = raw_name.strip().lower()
+            if not name:
+                continue
+            kind = _CHAT_ARG_KINDS.get(name)
+            if kind is None:
+                print(f"Unsupported chat agent in --chats: {escape_terminal_text(name)}", file=sys.stderr)
+                return 2
+            chosen_chat_kinds.add(kind)
+        if not chosen_chat_kinds:
+            print("Empty --chats value. Name at least one agent, or use --no-chats.", file=sys.stderr)
+            return 2
+
     require_fts5()
     interactive = sys.stdin.isatty() and not args.yes
     hdir = home_dir()
@@ -355,7 +488,18 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     discovered = discover_chat_sources()
 
     if not args.no_chats:
-        if interactive:
+        if chosen_chat_kinds is not None:
+            for item in discovered:
+                if item["kind"] not in chosen_chat_kinds:
+                    continue
+                real_root, _ = canonical_disk_path(item["root"])
+                if _has_root(real_root):
+                    continue
+                if item["exists"] or item["file_count"] > 0:
+                    selected_sources.append(item["source"])
+                    used_ids.add(item["id"])
+                    existing_roots.append(real_root)
+        elif interactive:
             new_items = [item for item in discovered if not _has_root(canonical_disk_path(item["root"])[0])]
             for item in _ask_chat_sources(new_items):
                 selected_sources.append(item["source"])
@@ -1105,9 +1249,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     p_setup = sub.add_parser("setup", help="Choose what to read, how long your agents keep their chats, and which agents to connect.")
+    p_setup.add_argument("--show", action="store_true", help=argparse.SUPPRESS)
     p_setup.add_argument("--yes", action="store_true", help="Run non-interactively using discovered chats without changing agent settings.")
+    p_setup.add_argument("--chats", help="Comma-separated chat agents to include (claude,codex,antigravity,gemini-cli). Others count as declined.")
     p_setup.add_argument("--no-chats", action="store_true", help="Do not include discovered AI agent chats.")
-    p_setup.add_argument("--keep-months", type=keep_months_arg, metavar="N", help="Set how many months Claude Code and Gemini CLI keep chats (1 to 120).")
+    p_setup.add_argument("--keep-months", type=keep_months_arg, metavar="N", help="Set how many months Claude Code and Gemini CLI keep chats (1 to 120, or 'no' to leave them as they are).")
     p_setup.add_argument("--add-folder", action="append", default=[], help="Add a project folder (repeatable).")
     p_setup.add_argument("--register", help="Comma-separated agents to connect and add the note for (claude,codex).")
     p_setup.add_argument("--no-note", action="store_true", help="Connect agents without adding the note to their standing orders.")

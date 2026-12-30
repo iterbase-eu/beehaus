@@ -560,6 +560,82 @@ class SetupStatusUninstallRetentionTest(RetentionTestCase):
         self.assertNotIn("Claude Code still keeps", out)
         self.assertEqual(path.read_text(encoding="utf-8"), '{"cleanupPeriodDays": 9999}\n')
 
+    def test_keep_months_no_leaves_settings_untouched_and_stops_status_reminders(self) -> None:
+        _write_claude_chat(self.fake_home)
+        _write_gemini_chat(self.fake_home)
+        c_path = self.fake_home / ".claude" / "settings.json"
+        g_path = self.fake_home / ".gemini" / "settings.json"
+        c_orig = b'{"cleanupPeriodDays": 14}\n'
+        c_path.write_bytes(c_orig)
+
+        code, out, err = self._run_cli(["setup", "--yes", "--keep-months", "no"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(c_path.read_bytes(), c_orig)
+        self.assertFalse(g_path.exists())
+        self.assertNotIn("--keep-months", out)
+        cfg = config.load_config()
+        assert cfg is not None
+        self.assertEqual(cfg["retention_asked"], ["claude", "gemini-cli"])
+        self.assertNotIn("retention", cfg["registered"])
+
+        st_code, st_out, st_err = self._run_cli(["status"])
+        self.assertEqual(st_code, 0, st_err)
+        self.assertNotIn("deletes chats after", st_out)
+
+    def test_chats_option_reads_named_agents_and_declines_the_rest(self) -> None:
+        _write_claude_chat(self.fake_home)
+        _write_gemini_chat(self.fake_home)
+        codex_dir = self.fake_home / ".codex" / "sessions"
+        codex_dir.mkdir(parents=True)
+        (codex_dir / "r1.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": "c1", "cwd": "/work/shop"}})
+            + "\n"
+            + json.dumps(
+                {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix checkout banner"}]}}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        code, _out, err = self._run_cli(["setup", "--yes", "--chats", "claude,codex", "--keep-months", "no"])
+        self.assertEqual(code, 0, err)
+        cfg = config.load_config()
+        assert cfg is not None
+        self.assertEqual({src["id"] for src in cfg["sources"]}, {"claude-chats", "codex-chats"})
+        self.assertEqual(cfg.get("declined_chats"), ["gemini-cli-chats"])
+        self.assertEqual(cfg.get("retention_asked"), ["claude"])
+
+        st_code, st_out, _ = self._run_cli(["status"])
+        self.assertEqual(st_code, 0)
+        self.assertNotIn("Gemini CLI has", st_out)
+        self.assertNotIn("deletes chats after", st_out)
+
+        s_claude = self._run_cli(["search", "login cookie", "--json"])
+        self.assertEqual(json.loads(s_claude[1])["count"], 1)
+        s_codex = self._run_cli(["search", "checkout banner", "--json"])
+        self.assertEqual(json.loads(s_codex[1])["count"], 1)
+        s_gemini = self._run_cli(["search", "footer color", "--json"])
+        self.assertEqual(json.loads(s_gemini[1])["count"], 0)
+
+        # Adding gemini later via alias works and clears it from declined_chats
+        code_g, _out_g, err_g = self._run_cli(["setup", "--yes", "--chats", "gemini", "--keep-months", "no"])
+        self.assertEqual(code_g, 0, err_g)
+        cfg2 = config.load_config()
+        assert cfg2 is not None
+        self.assertIn("gemini-cli-chats", {src["id"] for src in cfg2["sources"]})
+        self.assertIsNone(cfg2.get("declined_chats"))
+
+        # Invalid combinations fail with exit code 2
+        for bad_args in (
+            ["setup", "--yes", "--chats", "claude", "--no-chats", "--no-index"],
+            ["setup", "--yes", "--chats", "unknown", "--no-index"],
+            ["setup", "--yes", "--chats", " , ", "--no-index"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                bad_rc, _bad_out, bad_err = self._run_cli(bad_args)
+                self.assertEqual(bad_rc, 2)
+                self.assertTrue(bad_err.strip())
+
 
 if __name__ == "__main__":
     unittest.main()

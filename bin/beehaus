@@ -39,9 +39,9 @@ while [ -L "$script" ] && [ "$hops" -lt 40 ]; do
     hops=$((hops + 1))
 done
 
-bindir=$(CDPATH= cd -- "$(dirname "$script")" && pwd -P)
+bindir=$(CDPATH='' cd -- "$(dirname "$script")" && pwd -P)
 launcher="$bindir/$(basename "$script")"
-prefix=$(CDPATH= cd -- "$bindir/.." && pwd -P)
+prefix=$(CDPATH='' cd -- "$bindir/.." && pwd -P)
 
 # Never fall back to a python3 from the current folder or a relative PATH entry.
 no_python3() {
@@ -58,7 +58,7 @@ find_other_python3() {
             /*) ;;
             *) continue ;;
         esac
-        d_real=$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P || true)
+        d_real=$(CDPATH='' cd -- "$d" 2>/dev/null && pwd -P || true)
         if [ -n "$d_real" ] && [ "$d_real" != "$bindir" ] && [ -x "$d_real/python3" ]; then
             IFS=$old_ifs
             printf '%s\n' "$d_real/python3"
@@ -93,6 +93,10 @@ do
     done
 done
 
+if [ -z "$pkg_site" ] && [ -z "$pkg_editable" ] && [ -f "$prefix/src/beehaus/__init__.py" ]; then
+    pkg_site="$prefix/src"
+fi
+
 arg0="--_beehaus-launcher=$launcher"
 
 if [ -f "$prefix/pyvenv.cfg" ] && { [ -n "$pkg_site" ] || [ -n "$pkg_editable" ]; }; then
@@ -115,7 +119,7 @@ if [ -n "$pkg_site" ]; then
             no_python3
         fi
     fi
-    exec "$py" -I -c \
+    exec "$py" -I -B -c \
         "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('beehaus', run_name='__main__')" \
         "$pkg_site" "$arg0" "$@"
 fi

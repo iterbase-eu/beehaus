@@ -1,5 +1,11 @@
 include LICENSE NOTICE README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
-include install.sh bin/beehaus bin/launcher.sh tools/make_release.py
+include install.sh bin/beehaus tools/launcher.sh tools/make_release.py
+include plugin.json mcp.json gemini-extension.json
+recursive-include .agents *
+recursive-include .claude-plugin *
+recursive-include commands *
 recursive-include docs *
-recursive-include tests *.py *.sh
+recursive-include scripts *
+recursive-include skills *
+recursive-include tests *.py *.sh *.jsonl
 global-exclude __pycache__ *.py[cod]

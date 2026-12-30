@@ -38,3 +38,6 @@ jobs:
 
       - name: Run it with a model that is not there
         run: python3 tests/real/run.py "${{ matrix.agent }}" --npm "$RUNNER_TEMP/agents"
+
+      - name: Run the plugin setup flow with a model that is not there
+        run: python3 tests/real/plugin_run.py "${{ matrix.agent }}" --npm "$RUNNER_TEMP/agents"

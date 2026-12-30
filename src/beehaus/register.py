@@ -14,8 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import get_launcher_path
-from .config import ConfigError, data_dir, ensure_private_dir, home_dir
+from . import __version__, get_launcher_path
+from .config import ConfigError, data_dir, ensure_private_dir, home_dir, same_path_identity
 
 _ISOLATED_RUN_CODE = (
     "import runpy, sys; "
@@ -23,6 +23,7 @@ _ISOLATED_RUN_CODE = (
     "runpy.run_module('beehaus', run_name='__main__')"
 )
 _COMMAND_CHECK_CACHE: dict[tuple[str, ...], bool] = {}
+_SAME_PROGRAM_CACHE: dict[str, bool] = {}
 
 
 class SettingsFileError(ValueError):
@@ -100,6 +101,54 @@ def resolve_beehaus_bin() -> str | None:
         if _is_executable_file(cand) and _command_works([cand]):
             return cand
     return None
+
+
+def _is_this_program(path: str) -> bool:
+    """Return True if path runs this same Beehaus program."""
+    if not _is_executable_file(path):
+        return False
+    cached = _SAME_PROGRAM_CACHE.get(path)
+    if cached is not None:
+        return cached
+    clean_env = dict(os.environ)
+    clean_env["PYTHONSAFEPATH"] = "1"
+    clean_env.pop("PYTHONPATH", None)
+    try:
+        proc = subprocess.run(
+            [path, "--version"],
+            cwd=tempfile.gettempdir(),
+            env=clean_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        ok = proc.returncode == 0 and proc.stdout.strip() == f"beehaus {__version__}"
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    _SAME_PROGRAM_CACHE[path] = ok
+    return ok
+
+
+def beehaus_shell_command() -> str:
+    """Return 'beehaus' if PATH finds this program, else the shell-quoted start script."""
+    launcher = get_launcher_path()
+    found = shutil.which("beehaus")
+    if launcher:
+        if found and same_path_identity(found, launcher):
+            return "beehaus"
+        return shlex.quote(launcher)
+    if found:
+        if sys.argv and sys.argv[0] and same_path_identity(found, sys.argv[0]):
+            return "beehaus"
+        if _is_this_program(found):
+            return "beehaus"
+    try:
+        cmd = resolve_beehaus_command()
+    except BeehausCommandError:
+        return "beehaus"
+    return shlex.join(cmd)
 
 
 def resolve_beehaus_command() -> list[str]:

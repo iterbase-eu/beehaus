@@ -3,14 +3,17 @@
 
     python3 tools/make_release.py [folder]      (default folder: dist)
 
-The archive holds the package, bin/launcher.sh, LICENSE and NOTICE. The same files always
-give the same bytes: names are sorted, times, owners and modes are fixed.
+The archive holds the package, tools/launcher.sh, LICENSE, NOTICE, and the Gemini CLI
+extension files (gemini-extension.json, its context note, skills/search/SKILL.md, and
+scripts/beehaus.sh). The same files always give the same bytes: names are sorted,
+times, owners and modes are fixed.
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 import sys
 import tarfile
@@ -18,6 +21,13 @@ import zlib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+PLUGIN_VERSION_FILES = (
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    "gemini-extension.json",
+    "plugin.json",
+)
 
 
 def read_version(root: Path = REPO_ROOT) -> str:
@@ -34,15 +44,22 @@ def read_version(root: Path = REPO_ROOT) -> str:
     return found[0]
 
 
+EXECUTABLE_ARCHIVE_FILES = frozenset({"scripts/beehaus.sh"})
+
+
 def release_files(root: Path = REPO_ROOT) -> dict[str, bytes]:
     """Return the content of the archive by name."""
     package = root / "src" / "beehaus"
     files = {
         f"beehaus/{path.relative_to(package).as_posix()}": path.read_bytes() for path in package.rglob("*.py")
     }
-    files["launcher.sh"] = (root / "bin" / "launcher.sh").read_bytes()
-    for name in ("LICENSE", "NOTICE"):
+    files["launcher.sh"] = (root / "tools" / "launcher.sh").read_bytes()
+    for name in ("LICENSE", "NOTICE", "gemini-extension.json", "skills/search/SKILL.md", "scripts/beehaus.sh"):
         files[name] = (root / name).read_bytes()
+    gemini_meta = json.loads(files["gemini-extension.json"].decode("utf-8"))
+    context_file = gemini_meta.get("contextFileName")
+    if isinstance(context_file, str) and context_file:
+        files[context_file] = (root / context_file).read_bytes()
     return files
 
 
@@ -61,7 +78,7 @@ def build_archive(files: dict[str, bytes], version: str) -> bytes:
         for name in sorted(files):
             info = tarfile.TarInfo(f"beehaus-{version}/{name}")
             info.size = len(files[name])
-            info.mode = 0o644
+            info.mode = 0o755 if name in EXECUTABLE_ARCHIVE_FILES else 0o644
             tar.addfile(info, io.BytesIO(files[name]))
     return _gzip(out.getvalue())
 
@@ -75,8 +92,36 @@ def stamp_script(text: str, version: str, sha256: str) -> str:
     return text
 
 
+def stamp_plugin_manifests(version: str, root: Path = REPO_ROOT) -> list[Path]:
+    """Write version into every plugin and marketplace manifest under root."""
+    updated: list[Path] = []
+    for rel in PLUGIN_VERSION_FILES:
+        path = root / rel
+        if not path.is_file():
+            raise SystemExit(f"Missing plugin manifest: {rel}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        changed = False
+        if "version" in data:
+            data["version"] = version
+            changed = True
+        if isinstance(data.get("metadata"), dict) and "version" in data["metadata"]:
+            data["metadata"]["version"] = version
+            changed = True
+        if isinstance(data.get("plugins"), list):
+            for entry in data["plugins"]:
+                if isinstance(entry, dict) and "version" in entry:
+                    entry["version"] = version
+                    changed = True
+        if not changed:
+            raise SystemExit(f"No version field found in {rel}")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        updated.append(path)
+    return updated
+
+
 def main(argv: list[str]) -> int:
     version = read_version()
+    stamp_plugin_manifests(version)  # first, because the archive holds one of them
     archive = build_archive(release_files(), version)
     sha256 = hashlib.sha256(archive).hexdigest()
     folder = Path(argv[0]) if argv else REPO_ROOT / "dist"
@@ -86,7 +131,7 @@ def main(argv: list[str]) -> int:
     script = REPO_ROOT / "install.sh"
     script.write_text(stamp_script(script.read_text(encoding="utf-8"), version, sha256), encoding="utf-8")
     print(f"{sha256}  {target} ({len(archive):,} bytes)")
-    print("Version and SHA-256 are in install.sh.")
+    print("Version and SHA-256 are in install.sh; version is in plugin manifests.")
     return 0
 
 

@@ -1,0 +1,14 @@
+{
+  "name": "beehaus",
+  "version": "1.2.0",
+  "description": "Lets your coding agent search your old chats. Runs only on your computer, with no network code.",
+  "contextFileName": "docs/AGENT_NOTE.md",
+  "mcpServers": {
+    "beehaus": {
+      "command": "${extensionPath}/scripts/beehaus.sh",
+      "args": [
+        "serve"
+      ]
+    }
+  }
+}

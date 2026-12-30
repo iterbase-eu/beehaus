@@ -1,4 +1,4 @@
-"""install.sh and bin/launcher.sh: install, update, refuse, and leave nothing behind."""
+"""install.sh and tools/launcher.sh: install, update, refuse, and leave nothing behind."""
 
 from __future__ import annotations
 
@@ -479,7 +479,17 @@ class MakeReleaseTest(unittest.TestCase):
         backwards = dict(reversed(list(files.items())))
         self.assertEqual(make_release.build_archive(files, "1.2.3"), make_release.build_archive(backwards, "1.2.3"))
         self.assertEqual(
-            sorted({name.split("/")[0] for name in files}), ["LICENSE", "NOTICE", "beehaus", "launcher.sh"]
+            sorted({name.split("/")[0] for name in files}),
+            sorted({
+                "LICENSE",
+                "NOTICE",
+                "beehaus",
+                "gemini-extension.json",
+                "launcher.sh",
+                "scripts",
+                "skills",
+                json.loads((REPO_ROOT / "gemini-extension.json").read_text(encoding="utf-8"))["contextFileName"].split("/")[0],
+            }),
         )
         self.assertFalse([name for name in files if "__pycache__" in name])
 

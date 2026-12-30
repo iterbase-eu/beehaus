@@ -15,6 +15,7 @@ MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 from .extract import READ_LINES_DEFAULT, READ_LINES_MAX
 from .guards import GuardError, ReadSession, new_untrusted_tag_id, read_guarded, wrap_untrusted
 from .policy import ForgottenListError, load_forgotten
+from .register import beehaus_shell_command
 from .search import internal_search, internal_status, internal_timeline
 from .writer import (
     REFRESH_STALE_SECONDS,
@@ -215,6 +216,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "status",
         "description": (
             "Show file and chunk counts by kind, skipped files, last refresh time, and configured folders. "
+            "The field setup holds the command to run for setup or changes. "
             f"{_PATH_UNTRUSTED_NOTE} {_TAG_ID_NOTE}"
         ),
         "inputSchema": {
@@ -287,6 +289,18 @@ def _tool_error(code: str, message: str) -> dict[str, Any]:
     }
 
 
+def _not_configured_error() -> dict[str, Any]:
+    cmd = beehaus_shell_command()
+    return _tool_error(
+        "NOT_CONFIGURED",
+        (
+            "Beehaus is not set up yet and has read nothing. "
+            f"Offer to set it up: run {cmd} setup --show, "
+            "ask the person what it says, then run the command it prints."
+        ),
+    )
+
+
 class BeehausMcpServer:
     """Stateful per-process MCP stdio server."""
 
@@ -330,10 +344,7 @@ class BeehausMcpServer:
     def _call_search(self, args: dict[str, Any]) -> dict[str, Any]:
         cfg = self._load_live_config()
         if cfg is None:
-            return _tool_error(
-                "NOT_CONFIGURED",
-                "Beehaus is not configured yet. Run 'beehaus setup' first.",
-            )
+            return _not_configured_error()
         load_forgotten(self.db_dir)
         refresh_error = read_refresh_error(self.db_dir)
         has_index, refreshing, files_done = self._check_and_trigger_refresh()
@@ -403,7 +414,7 @@ class BeehausMcpServer:
     def _call_read(self, args: dict[str, Any]) -> dict[str, Any]:
         cfg = self._load_live_config()
         if cfg is None:
-            return _tool_error("NOT_CONFIGURED", "Beehaus is not configured yet. Run 'beehaus setup' first.")
+            return _not_configured_error()
         try:
             data = read_guarded(
                 args["path"],
@@ -435,7 +446,7 @@ class BeehausMcpServer:
     def _call_timeline(self, args: dict[str, Any]) -> dict[str, Any]:
         cfg = self._load_live_config()
         if cfg is None:
-            return _tool_error("NOT_CONFIGURED", "Beehaus is not configured yet. Run 'beehaus setup' first.")
+            return _not_configured_error()
         load_forgotten(self.db_dir)
         has_index, refreshing, files_done = self._check_and_trigger_refresh()
         if not has_index:
@@ -487,6 +498,7 @@ class BeehausMcpServer:
         )
 
     def _call_status(self, _args: dict[str, Any]) -> dict[str, Any]:
+        setup_cmd = f"{beehaus_shell_command()} setup --show"
         cfg = self._load_live_config()
         if cfg is None:
             return _tool_ok(
@@ -503,6 +515,7 @@ class BeehausMcpServer:
                     "last_refresh": None,
                     "folders": [],
                     "refreshing": False,
+                    "setup": setup_cmd,
                 }
             )
         st = internal_status(self.db_dir / "index.db", cfg)
@@ -514,6 +527,7 @@ class BeehausMcpServer:
         refreshing = is_refresh_running(self.db_dir)
         st["configured"] = True
         st["refreshing"] = refreshing
+        st["setup"] = setup_cmd
         if not st["indexed"] and refreshing:
             st["files_done"] = read_progress(self.db_dir)
         return _tool_ok(st)

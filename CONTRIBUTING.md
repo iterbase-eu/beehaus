@@ -77,7 +77,7 @@ python3 tools/make_release.py
 
 It writes `dist/beehaus-<version>.tar.gz` and puts the version and the SHA-256 into `install.sh`. Commit `install.sh`, tag `v<version>`, and attach exactly that file to the GitHub release. Only then publish the new `install.sh`, because it downloads that file and refuses any other.
 
-`find_python` is in `install.sh` and in `bin/launcher.sh`. Change both together, a test compares them.
+`find_python` is in `install.sh`, `tools/launcher.sh`, and `scripts/beehaus.sh`. Change all three together, a test compares them.
 
 ## Pull requests
 

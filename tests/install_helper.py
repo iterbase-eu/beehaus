@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
-LAUNCHER = (REPO_ROOT / "bin" / "launcher.sh").read_text(encoding="utf-8")
+LAUNCHER = (REPO_ROOT / "tools" / "launcher.sh").read_text(encoding="utf-8")
 FIXED_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
 TOOLS = ("cat", "grep", "id", "readlink", "sh", "uname")
 

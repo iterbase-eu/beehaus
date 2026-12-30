@@ -58,10 +58,22 @@ def parse_months(raw: str) -> int | None:
     return None
 
 
-def keep_months_arg(raw: str) -> int:
+KEEP_UNCHANGED = "no"
+
+
+def keep_months_arg(raw: str) -> int | str:
+    text = raw.strip()
+    if text == "MONTHS":
+        raise argparse.ArgumentTypeError(
+            f"replace MONTHS with a whole number from {MIN_MONTHS} to {MAX_MONTHS}, or '{KEEP_UNCHANGED}'. Nothing was changed."
+        )
+    if text.lower() == KEEP_UNCHANGED:
+        return KEEP_UNCHANGED
     months = parse_months(raw)
     if months is None:
-        raise argparse.ArgumentTypeError(f"must be a whole number from {MIN_MONTHS} to {MAX_MONTHS}")
+        raise argparse.ArgumentTypeError(
+            f"must be a whole number from {MIN_MONTHS} to {MAX_MONTHS}, or '{KEEP_UNCHANGED}'"
+        )
     return months
 
 
@@ -350,7 +362,7 @@ def _apply_targets(
 
 
 def configure_setup_retention(
-    selected_sources: Sequence[dict[str, Any]], *, interactive: bool, keep_months: int | None, cfg: dict[str, Any],
+    selected_sources: Sequence[dict[str, Any]], *, interactive: bool, keep_months: int | str | None, cfg: dict[str, Any],
     registered: dict[str, Any], short_path: Callable[[str | Path], str], prompt_yes_no: Callable[..., bool],
 ) -> None:
     """Ask how long the agents keep their chats, or take --keep-months, and remember who was asked."""
@@ -362,7 +374,11 @@ def configure_setup_retention(
     asked = list(cfg.get("retention_asked") or ())
     states = [inspect_retention(agent) for agent in agents]
 
-    if keep_months is not None:
+    if keep_months == KEEP_UNCHANGED:
+        need = [s for s in states if not s.keeps_year]
+        asked.extend(s.agent for s in need if s.agent not in asked)
+    elif keep_months is not None:
+        assert isinstance(keep_months, int)
         targets = [s for s in states if not (s.ok and s.days is None)]
         _apply_targets(
             targets,
