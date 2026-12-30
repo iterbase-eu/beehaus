@@ -12,8 +12,8 @@
 # Run it again to update. "beehaus uninstall" removes everything again.
 # Everything is in functions, and only the last line starts them. So half a download does nothing.
 
-version=1.1.1
-sha256=e897d69a8e13225163d8a42565e2f121ab598baa9844ab78b808c9eecb6824b5
+version=1.2.0
+sha256=2fc8138754021fcad2b39a5b5d2b5103b29a504aef0b5adf9b4382a9c390500d
 url="https://github.com/iterbase-eu/beehaus/releases/download/v$version/beehaus-$version.tar.gz"
 
 say() {
@@ -178,6 +178,13 @@ leave_other() {
     exit 0
 }
 
+# What this version has to say about the chats here, for example that an agent deletes them.
+news() {
+    "$launcher" status 2>/dev/null | while IFS= read -r line; do
+        case $line in "Warning: "*) say "${line#Warning: }" ;; esac
+    done
+}
+
 path_hint() {
     case ":$PATH:" in *":$HOME/.local/bin:"*) return ;; esac
     line="export PATH=\"\$HOME/.local/bin:\$PATH\""
@@ -222,6 +229,7 @@ main() {
 
     if [ "$update" = yes ] && [ -f "$settings/config.json" ]; then
         say "Your settings and your index stay as they are. Restart your agents to use this version."
+        news
         path_hint
     elif [ "${BEEHAUS_NO_SETUP:-}" != 1 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
         say ""

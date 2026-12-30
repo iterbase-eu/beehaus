@@ -17,6 +17,7 @@ from .config import canonical_disk_path, validate_source_root
 from .guards import clean_highlighted_snippet
 from . import policy as _policy_mod
 from .notices import unreadable_chats, unsearched_chats
+from .retention import retention_warnings
 from .policy import (
     ForgottenMatcher,
     compile_forgotten,
@@ -1619,6 +1620,7 @@ def internal_status(database: str | Path, registry: dict[str, Any]) -> dict[str,
     if refresh_error:
         warnings.append(refresh_error)
     warnings.extend(unsearched_chats(reg))
+    warnings.extend(retention_warnings(reg))
     if not db_file.exists():
         return {
             "schema_version": 1,

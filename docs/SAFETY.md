@@ -45,6 +45,8 @@ Every safety statement below is checked by a test in `tests/test_safety_claims.p
 - During `beehaus uninstall`, Beehaus takes the index write lock first, deletes only known Beehaus files by name after checking `.beehaus-marker`, and removes a Beehaus folder only when it is empty (leaving and reporting any other files).
 - When installing or removing the recall hook, Beehaus keeps symlinks, other hooks, exact line endings, and all other bytes of `.claude/settings.json` intact.
 - When adding or removing the Beehaus note in `CLAUDE.md` or `AGENTS.md`, Beehaus keeps symlinks, file permissions, exact line endings, byte order marks, and all other bytes intact, leaves the file untouched if the note was changed or shadowed by `AGENTS.override.md`, and removes only the note block it added.
+- When you choose how long Claude Code or Gemini CLI keeps its chats, Beehaus changes only this one setting in the agent's `settings.json`, keeps symlinks, file permissions, exact line endings, byte order marks, comments, and all other bytes intact, creates a missing file with mode `0600`, and leaves the file untouched if it cannot be read safely, has a duplicate key, or changed in between.
+- `beehaus uninstall` never changes how long an agent keeps its chats. If the number is still the one you chose in `setup`, it says where to change it.
 
 ## Process, parser, and agent safety
 

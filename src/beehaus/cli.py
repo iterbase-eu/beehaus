@@ -58,6 +58,7 @@ from .register import (
     uninstall_recall_hook,
     unregister_agent,
 )
+from .retention import configure_setup_retention, keep_months_arg, note_uninstall_retention
 from .search import internal_search, internal_status
 from .sources import discover_chat_sources, make_folder_source
 from .writer import (
@@ -116,7 +117,7 @@ def escape_terminal_text(text: str, *, allow_newlines_and_tabs: bool = False) ->
     return "".join(out) if changed else text
 
 
-def _prompt_yes_no(question: str, default: bool | None = False) -> bool:
+def _prompt_yes_no(question: str, default: bool | None = False, *, raise_eof: bool = False) -> bool:
     """Ask until there is a clear answer. With default=None, Enter alone is not one."""
     hint = {True: "[Y/n]", False: "[y/N]", None: "[y/n]"}[default]
     while True:
@@ -124,6 +125,8 @@ def _prompt_yes_no(question: str, default: bool | None = False) -> bool:
             answer = input(f"{question} {hint} ").strip().lower()
         except EOFError:
             print()
+            if raise_eof:
+                raise
             return bool(default)
         if not answer and default is not None:
             return default
@@ -374,6 +377,22 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     if declined:
         cfg["declined_chats"] = declined
 
+    registered: dict[str, Any] = {
+        k: (dict(v) if isinstance(v, dict) else v)
+        for k, v in cfg.get("registered", {}).items()
+    }
+
+    if interactive:
+        configure_setup_retention(
+            selected_sources,
+            interactive=True,
+            keep_months=args.keep_months,
+            cfg=cfg,
+            registered=registered,
+            short_path=_short_path,
+            prompt_yes_no=_prompt_yes_no,
+        )
+
     folders: list[str] = list(args.add_folder or [])
     if interactive:
         print()
@@ -417,10 +436,6 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             existing_roots.append(real_root)
 
     cfg["sources"] = selected_sources
-    registered: dict[str, Any] = {
-        k: (dict(v) if isinstance(v, dict) else v)
-        for k, v in cfg.get("registered", {}).items()
-    }
     raw_notes = registered.get("agent_notes")
     agent_notes: dict[str, dict[str, Any]] = (
         {k: dict(v) for k, v in raw_notes.items() if isinstance(v, dict)}
@@ -462,6 +477,17 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                     question = f"Connect {_AGENT_NAMES[agent]}, so that it can search your old chats?"
                 if _prompt_yes_no(question, default=None):
                     agents_to_register.append(agent)
+
+    if not interactive:
+        configure_setup_retention(
+            selected_sources,
+            interactive=False,
+            keep_months=args.keep_months,
+            cfg=cfg,
+            registered=registered,
+            short_path=_short_path,
+            prompt_yes_no=_prompt_yes_no,
+        )
 
     # Optional Claude Code prompt recall hook (off by default)
     want_recall = bool(args.enable_recall)
@@ -1034,6 +1060,7 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
                 )
                 failures.append(msg)
                 print(msg, file=sys.stderr)
+        note_uninstall_retention(registered, short_path=_short_path)
 
         leftovers: list[tuple[Path, list[str]]] = []
         for directory in (cdir, ddir):
@@ -1071,9 +1098,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"beehaus {__version__}")
     sub = parser.add_subparsers(dest="command")
 
-    p_setup = sub.add_parser("setup", help="Configure chat sources, project folders, agent connections, and notes.")
-    p_setup.add_argument("--yes", action="store_true", help="Run non-interactively using discovered chats.")
+    p_setup = sub.add_parser("setup", help="Choose what to read, how long your agents keep their chats, and which agents to connect.")
+    p_setup.add_argument("--yes", action="store_true", help="Run non-interactively using discovered chats without changing agent settings.")
     p_setup.add_argument("--no-chats", action="store_true", help="Do not include discovered AI agent chats.")
+    p_setup.add_argument("--keep-months", type=keep_months_arg, metavar="N", help="Set how many months Claude Code and Gemini CLI keep chats (1 to 120).")
     p_setup.add_argument("--add-folder", action="append", default=[], help="Add a project folder (repeatable).")
     p_setup.add_argument("--register", help="Comma-separated agents to connect and add the note for (claude,codex).")
     p_setup.add_argument("--no-note", action="store_true", help="Connect agents without adding the note to their standing orders.")

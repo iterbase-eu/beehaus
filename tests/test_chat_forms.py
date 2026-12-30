@@ -657,6 +657,7 @@ class NoticesTest(ChatFormsCase):
             self.put(self.home / ".gemini" / "tmp" / "shop" / "logs" / f"session-{number}.log", "log")
             self.put(self.codex / f"rollout-{number}.md", "note")
         cfg = self.settings("claude-chats", "codex-chats", "antigravity-chats", "gemini-cli-chats")
+        cfg["retention_asked"] = ["claude", "gemini-cli"]
         self.assertEqual(self.warnings(cfg), [])
         self.assertEqual(self.status(cfg)["skipped_files"], 0)
 
@@ -664,7 +665,9 @@ class NoticesTest(ChatFormsCase):
         self.put(self.gemini / "session-good.jsonl", gemini_line(id="1", type="user", content="Hello"))
         for number in range(9):
             self.put(self.gemini / f"session-{number}.jsonl", gemini_line(**META), OCTOBER + 60 + number)
-        self.assertEqual(self.warnings(self.settings("gemini-cli-chats")), [])
+        cfg = self.settings("gemini-cli-chats")
+        cfg["retention_asked"] = ["gemini-cli"]
+        self.assertEqual(self.warnings(cfg), [])
 
     def test_damaged_compressed_chats_are_named(self) -> None:
         for number in range(notices.MIN_UNREADABLE):

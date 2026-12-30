@@ -302,6 +302,8 @@ def load_config(cfg_dir: Path | None = None) -> dict[str, Any] | None:
         cfg["registered"] = {}
     if not is_list_of_names(cfg.get("declined_chats")):
         cfg["declined_chats"] = []
+    if not is_list_of_names(cfg.get("retention_asked")):
+        cfg["retention_asked"] = []
     return cfg
 
 

@@ -808,11 +808,12 @@ def _atomic_write_bytes(
     expected_stat: os.stat_result | None = None,
     expected_bytes: bytes | None = None,
     must_not_exist: bool = False,
+    prefix: str = ".beehaus-note.",
 ) -> None:
     """Write raw bytes atomically, keeping symlinks, file mode, and checking for concurrent edits."""
     write_target = _resolve_write_target(target)
     write_target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".beehaus-note.", dir=write_target.parent)
+    fd, tmp = tempfile.mkstemp(prefix=prefix, dir=write_target.parent)
     closed = False
     try:
         if mode is not None:

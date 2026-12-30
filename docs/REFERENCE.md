@@ -15,10 +15,11 @@ Run `beehaus --help` or `beehaus <command> --help` for built-in usage text, and 
 
 ### `beehaus setup`
 
-Configure AI agent chat sources, project folders, and optional agent registrations while keeping existing folders, deny lists, and registration records.
+Configure AI agent chat sources, how long your agents keep their chats, project folders, and optional agent registrations while keeping existing folders, deny lists, and registration records.
 
-- `--yes`: Run non-interactively using discovered chat folders.
+- `--yes`: Run non-interactively using discovered chat folders without changing agent settings.
 - `--no-chats`: Do not include discovered AI agent chats.
+- `--keep-months N`: Set how many months Claude Code and Gemini CLI keep chats (whole number from 1 to 120) without asking.
 - `--add-folder PATH`: Add a project folder to index (repeatable).
 - `--register AGENTS`: Comma-separated list of agents to register automatically (`claude`, `codex`) and add the Beehaus note to their standing orders unless `--no-note` is set.
 - `--no-note`: Connect agents without adding the note to their standing orders.
@@ -76,7 +77,7 @@ Read a line window from an indexed file through the file, policy, hash, and secr
 
 ### `beehaus status`
 
-Show indexed file and chunk counts by kind, skipped files (up to 20 items plus remaining count), last refresh time, configured folders, and warnings. A warning says, for example, that an agent has chats here that Beehaus does not search, or that it cannot read their form.
+Show indexed file and chunk counts by kind, skipped files (up to 20 items plus remaining count), last refresh time, configured folders, and warnings. A warning says, for example, that an agent has chats here that Beehaus does not search, that it cannot read their form, or that Claude Code or Gemini CLI deletes chats in less than 12 months and you have not been asked yet.
 
 - `--json`: Print raw JSON output.
 
@@ -98,7 +99,7 @@ Claude Code `UserPromptSubmit` hook handler. Reads one JSON hook event from stdi
 
 ### `beehaus uninstall`
 
-Show what will be removed, unregister recorded agent entries, remove the Beehaus note and the recall hook, and delete known Beehaus files and empty Beehaus folders. If `install.sh` installed Beehaus, the program folder and the command go too. After `uv` or `pipx`, remove the program with `uv tool uninstall beehaus` or `pipx uninstall beehaus`.
+Show what will be removed, unregister recorded agent entries, remove the Beehaus note and the recall hook, and delete known Beehaus files and empty Beehaus folders. Chat retention settings that Beehaus changed are left in place, with one line saying where to change them. If `install.sh` installed Beehaus, the program folder and the command go too. After `uv` or `pipx`, remove the program with `uv tool uninstall beehaus` or `pipx uninstall beehaus`.
 
 - `--yes`: Skip the confirmation prompt.
 
@@ -183,8 +184,9 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
 - **Agent standing orders (optional, added when connecting an agent unless `--no-note` is set)**:
   - Claude Code: `$CLAUDE_CONFIG_DIR/CLAUDE.md` (default `~/.claude/CLAUDE.md`).
   - Codex: `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`; skipped if `AGENTS.override.md` exists there).
-- **Optional Claude Code recall hook**:
-  - `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`, modified only if you enable recall during setup, keeping all other bytes and hooks intact).
+- **Optional agent settings (modified only if you agree during setup or pass `--keep-months` or `--enable-recall`, keeping all other bytes, comments, links, and permissions intact)**:
+  - Claude Code: `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`, for `cleanupPeriodDays` and the optional `UserPromptSubmit` recall hook).
+  - Gemini CLI: `$GEMINI_CLI_HOME/.gemini/settings.json` (default `~/.gemini/settings.json`, for `general.sessionRetention.maxAge`).
 
 ## Connect another MCP agent
 

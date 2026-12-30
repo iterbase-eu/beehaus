@@ -20,6 +20,7 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 
 - `config.py`: settings, folders and their rights.
 - `register.py`: connects Claude Code and Codex, writes and removes the note in their standing orders and the recall hook, and undoes it.
+- `retention.py`: reads and updates how long Claude Code and Gemini CLI keep chats, preserving every other byte of their `settings.json`, and leaves the setting in place on uninstall.
 - `installed.py`: takes the program away again if `install.sh` put it there.
 - `notices.py`: the sentences in `status` about chats that are here but not searched, or that cannot be read. An agent that changes its files should not go unnoticed.
 - `recall.py`: the optional hints for Claude Code, at most three, in at most two seconds.

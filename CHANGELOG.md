@@ -2,6 +2,13 @@
 
 All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are documented in this file.
 
+## 1.2.0
+
+- **Old chats stay.** Claude Code in the terminal and Gemini CLI delete a chat after 30 days, and then nobody finds it any more. `beehaus setup` now asks whether they should keep your chats longer, and for how many months. It changes one number in the agent's own settings and nothing else.
+- If you have Beehaus already, run `beehaus setup` once more to be asked. `beehaus setup --keep-months 12` does it without a question.
+- `beehaus status` says when an agent deletes chats, until you have been asked. The install script says it too, after an update.
+- `beehaus uninstall` leaves the number as it is and says where to change it. With a smaller one the agent would delete your old chats at its next start.
+
 ## 1.1.1
 
 Beehaus missed chats that were there, and did not say so. This version finds them. If you have Beehaus already, install the update and restart your agent. The first search after that starts to read the missing chats, and a moment later they are found. You don't need to run `setup` again.

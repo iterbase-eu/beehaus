@@ -84,6 +84,17 @@ class InstallTest(InstallCase):
         done = self.beehaus("uninstall", "--yes")
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_an_update_says_what_there_is_to_know_about_the_chats(self) -> None:
+        self.install(*self.release("1.0.9"))
+        chat = self.home / ".claude" / "projects" / "-shop" / "a.jsonl"
+        chat.parent.mkdir(parents=True)
+        chat.write_text('{"type":"user","message":{"role":"user","content":"hello"}}\n', encoding="utf-8")
+        self.assertEqual(self.beehaus("setup", "--yes", "--no-note").returncode, 0)
+        news = "Claude Code in the terminal deletes chats after 30 days. To keep them longer: beehaus setup\n"
+        self.assertIn(news, self.install(*self.release()).stdout)
+        self.assertEqual(self.beehaus("setup", "--yes", "--no-note", "--keep-months", "12").returncode, 0)
+        self.assertNotIn(news, self.install(*self.release()).stdout)
+
     def test_wrong_archive_changes_nothing(self) -> None:
         old_script, old_archive = self.release("1.0.9")
         script, archive = self.release()
@@ -363,6 +374,7 @@ class SetupAndPathTest(InstallCase):
             self._paste(script),
             [
                 ("Read Claude Code? 1 chat in ~/.claude/projects [Y/n] ", ""),
+                ("Shall it keep them longer? [Y/n] ", "n"),
                 ("Folder: ", ""),
                 ("Connect Claude Code", "y"),
                 ("up to three hints", "n"),

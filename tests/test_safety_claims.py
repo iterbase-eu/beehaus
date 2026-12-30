@@ -26,7 +26,7 @@ sys.path.insert(0, str(SRC_DIR))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import install_helper
-from beehaus import cli, config, extract, guards, mcp_server, policy, recall, redact, register, search, sources, writer
+from beehaus import cli, config, extract, guards, mcp_server, policy, recall, redact, register, retention, search, sources, writer
 
 SAFETY_TEXT = (REPO_ROOT / "docs" / "SAFETY.md").read_text(encoding="utf-8")
 
@@ -937,6 +937,111 @@ class SafetyClaimsTest(unittest.TestCase):
             for end in range(0, 60):
                 with self.subTest(reader=reader.__name__, end=end), self.assertRaises(extract.zstd.ZstdError):
                     reader(io.BytesIO(packed[:end]), extract.TRANSCRIPT_MAX_BYTES)
+
+    def test_claim_35_retention_edit_preserves_bytes_and_refuses_unsafe_files(self):
+        self._assert_in_safety_doc(
+            "When you choose how long Claude Code or Gemini CLI keeps its chats, Beehaus changes only this one "
+            "setting in the agent's `settings.json`, keeps symlinks, file permissions, exact line endings, byte order marks, "
+            "comments, and all other bytes intact, creates a missing file with mode `0600`, and leaves the "
+            "file untouched if it cannot be read safely, has a duplicate key, or changed in between."
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            created = base / "fresh" / "settings.json"
+            self.assertTrue(retention.set_retention("claude", 12, settings_path=created))
+            self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o600)
+
+            real_g = base / "real_gemini.json"
+            orig_g = b'\xef\xbb\xbf{\r\n  // keep\r\n  "theme": "dark"\r\n}\r\n'
+            real_g.write_bytes(orig_g)
+            os.chmod(real_g, 0o640)
+            link_g = base / "gemini_settings.json"
+            link_g.symlink_to(real_g)
+
+            self.assertTrue(retention.set_retention("gemini-cli", 12, settings_path=link_g))
+            self.assertTrue(link_g.is_symlink())
+            self.assertEqual(stat.S_IMODE(real_g.stat().st_mode), 0o640)
+            after_g = real_g.read_bytes()
+            self.assertEqual(
+                after_g,
+                b'\xef\xbb\xbf{\r\n  "general": {"sessionRetention": {"maxAge": "365d"}},\r\n  // keep\r\n  "theme": "dark"\r\n}\r\n',
+            )
+
+            dup = base / "dup.json"
+            dup_orig = b'{"cleanupPeriodDays": 10, "cleanupPeriodDays": 20}\n'
+            dup.write_bytes(dup_orig)
+            with self.assertRaises(retention.NotChanged):
+                retention.set_retention("claude", 12, settings_path=dup)
+            self.assertEqual(dup.read_bytes(), dup_orig)
+
+            bad = base / "bad.json"
+            bad.write_bytes(b"[1, 2]\n")
+            with self.assertRaises(retention.NotChanged):
+                retention.set_retention("claude", 12, settings_path=bad)
+            self.assertEqual(bad.read_bytes(), b"[1, 2]\n")
+
+            race = base / "race.json"
+            race.write_bytes(b'{"a": 1}\n')
+            real_verify = register._verify_unchanged
+
+            def sneak(wt: Path, st_expected: os.stat_result, raw_expected: bytes) -> None:
+                wt.write_bytes(b'{"a": 2}\n')
+                real_verify(wt, st_expected, raw_expected)
+
+            with mock.patch("beehaus.register._verify_unchanged", side_effect=sneak):
+                with self.assertRaises(retention.NotChanged):
+                    retention.set_retention("claude", 12, settings_path=race)
+            self.assertEqual(race.read_bytes(), b'{"a": 2}\n')
+
+    def test_claim_36_uninstall_never_changes_retention_setting(self):
+        self._assert_in_safety_doc(
+            "`beehaus uninstall` never changes how long an agent keeps its chats. If the number is still the one "
+            "you chose in `setup`, it says where to change it."
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fake_home = base / "h"
+            chat_dir = fake_home / ".claude" / "projects" / "-shop"
+            chat_dir.mkdir(parents=True)
+            (chat_dir / "c.jsonl").write_text(
+                json.dumps({"type": "user", "message": {"content": "claim36"}}) + "\n",
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(fake_home),
+                "XDG_CONFIG_HOME": str(base / "c"),
+                "XDG_DATA_HOME": str(base / "d"),
+                "XDG_CACHE_HOME": str(base / "k"),
+                "TMPDIR": str(base),
+                "PATH": "/usr/bin:/bin",
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                with mock.patch("sys.stdout", io.StringIO()):
+                    self.assertEqual(cli.main(["setup", "--yes", "--no-index", "--keep-months", "12"]), 0)
+                settings = fake_home / ".claude" / "settings.json"
+                saved_bytes = settings.read_bytes()
+                out_yes = io.StringIO()
+                with mock.patch("sys.stdout", out_yes):
+                    self.assertEqual(cli.main(["uninstall", "--yes"]), 0)
+                self.assertEqual(settings.read_bytes(), saved_bytes)
+                self.assertIn("cleanupPeriodDays", out_yes.getvalue())
+
+                settings.unlink()
+                with mock.patch("sys.stdout", io.StringIO()):
+                    self.assertEqual(cli.main(["setup", "--yes", "--no-index", "--keep-months", "12"]), 0)
+                saved_bytes = settings.read_bytes()
+                asked: list[str] = []
+
+                def fake_in(prompt: str = "") -> str:
+                    asked.append(prompt)
+                    return "y"
+
+                out_int = io.StringIO()
+                with mock.patch("sys.stdout", out_int), mock.patch("builtins.input", fake_in):
+                    self.assertEqual(cli.main(["uninstall"]), 0)
+                self.assertEqual(len(asked), 1)
+                self.assertEqual(settings.read_bytes(), saved_bytes)
+                self.assertIn("cleanupPeriodDays", out_int.getvalue())
 
 
 class InstallScriptClaimsTest(install_helper.InstallCase):

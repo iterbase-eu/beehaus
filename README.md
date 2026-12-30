@@ -41,6 +41,12 @@ MCP gives your agent the search and tells it what it's for. That alone isn't eno
 
 Claude Code can get hints as well: with every longer question, up to three old chats that may fit. `setup` asks you about that. For any other agent, the note to paste is in [docs/REFERENCE.md](docs/REFERENCE.md#connect-another-mcp-agent).
 
+### Keeping old chats
+
+Claude Code in the terminal and Gemini CLI delete a chat after 30 days. Then nobody finds it any more, Beehaus neither. So `setup` asks whether your agents should keep them longer, and for how many months. Your answer is one number in the agent's own settings: `cleanupPeriodDays` in `~/.claude/settings.json`, `general.sessionRetention.maxAge` in `~/.gemini/settings.json`. Beehaus makes no copies.
+
+The number stays when you uninstall Beehaus. With a smaller one, the agent would delete your old chats at its next start.
+
 ## The machine
 
 That was the story. This is how it's built. The rows below come from the program, run on three invented chats. We left some columns out and made the dates readable.
@@ -246,7 +252,6 @@ What you forget is cleaned out of the database file at once, not only hidden.
 
 - Windows.
 - Meaning. It finds words, so "car" won't find "vehicle".
-- Chats that your agent has deleted. Claude Code in the terminal and Gemini CLI do that after 30 days, unless you set a larger number: `cleanupPeriodDays` in `~/.claude/settings.json`, `general.sessionRetention.maxAge` in `~/.gemini/settings.json`. When the file is gone, Beehaus doesn't find the chat any more either.
 - Sync between computers. If you'd pay for that, [say so](https://beehaus.dev/#sync).
 
 ## Help out
