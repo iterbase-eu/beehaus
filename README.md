@@ -115,11 +115,11 @@ No passage has all of those words. So the question goes down a staircase and dro
 | 3 | If you wrote `OR`: one word of each group is enough | |
 | 4 | Endings: `containers` finds `container` | |
 | 5 | All but the ten rarest words. Names such as `tool_helper` or `E0308` are kept longest, because they say most | |
-| 6 | All but one: any of the words will do | 3 more passages |
+| 6 | All but one: any of the words will do | 0 more passages |
 
 Steps that make no sense for a question are skipped. A hit from an earlier step always stands before one from a later step, so what fits best comes first. And every hit says which of the words it doesn't have.
 
-On step 6 one everyday word is not enough. A word weighs more the fewer passages have it, and a passage needs a quarter of what the whole question weighs. In a long question, as much as one average word will do. Anything lighter would be a guess and not an answer. If nothing fits on any step, Beehaus says so and makes nothing up.
+On step 6 one everyday word is not enough. A word weighs more the fewer passages have it, and a passage needs a quarter of what the whole question weighs. In a long question, as much as one average word will do. Anything lighter would be a guess and not an answer. That's why the other two chats of our example stay off the list: one only has the word login, the other only shop. In a real index the list fills up, as in the drawing. If nothing fits on any step, Beehaus says so and makes nothing up.
 
 Does that matter? In one week our own agents asked the private search that Beehaus was made from 3,065 questions. For 179 of them all words fit.
 
@@ -171,7 +171,7 @@ No program watches your files. When a search comes and the last look is more tha
 {
   "query_sent": "\"login\" AND \"cookie\" AND \"shop\"",
   "rung": 2,
-  "count": 4,
+  "count": 1,
   "hits": [
     {
       "path": "/home/anna/.claude/projects/-shop/login.jsonl",
@@ -180,8 +180,7 @@ No program watches your files. When a search comes and the last look is more tha
       "end_line": 2,
       "modified_time": "2026-10-14T10:00:00Z",
       "missing": ["fix"]
-    },
-    ...
+    }
   ]
 }
 ```
