@@ -55,6 +55,7 @@ TOOLS: list[dict[str, Any]] = [
             "Use it before you say you do not know something about their projects, before you ask them "
             "for a fact or a decision, and before you solve a problem that may be solved already. "
             "Returns ranked snippets with path, title, heading, start_line, end_line, modified_time, and kind. "
+            "missing lists the search words that a hit has neither in its passage nor in its title. "
             "Only returned paths become readable with read in this server process. "
             f"{_PATH_UNTRUSTED_NOTE} {_TAG_ID_NOTE}"
         ),
@@ -65,7 +66,7 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500,
-                    "description": "Search terms (plain mode relaxes across 11 rungs; boolean mode supports AND, OR, NOT, (), quotes, and prefix*).",
+                    "description": "Search terms (plain mode relaxes step by step until limit is reached; boolean mode supports AND, OR, NOT, (), quotes, and prefix*).",
                 },
                 "limit": {
                     "type": "integer",
@@ -372,19 +373,20 @@ class BeehausMcpServer:
         hits = []
         for row in result["results"]:
             heading = row.get("heading") or ""
-            hits.append(
-                {
-                    "path": row["path"],
-                    "title": wrap_untrusted(row.get("title") or "", tag_id=tag_id),
-                    "snippet": wrap_untrusted(row.get("snippet") or "", tag_id=tag_id),
-                    "heading": wrap_untrusted(heading, tag_id=tag_id) if heading else "",
-                    "start_line": row["start_line"],
-                    "end_line": row["end_line"],
-                    "modified_time": row["modified_time"],
-                    "mtime": row["mtime"],
-                    "kind": row["kind"],
-                }
-            )
+            hit: dict[str, Any] = {
+                "path": row["path"],
+                "title": wrap_untrusted(row.get("title") or "", tag_id=tag_id),
+                "snippet": wrap_untrusted(row.get("snippet") or "", tag_id=tag_id),
+                "heading": wrap_untrusted(heading, tag_id=tag_id) if heading else "",
+                "start_line": row["start_line"],
+                "end_line": row["end_line"],
+                "modified_time": row["modified_time"],
+                "mtime": row["mtime"],
+                "kind": row["kind"],
+            }
+            if row.get("missing"):
+                hit["missing"] = row["missing"]
+            hits.append(hit)
         payload = {
             "query_sent": result["query_sent"],
             "rung": result["rung"],

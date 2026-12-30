@@ -515,11 +515,11 @@ class IndexerAndTranscriptsTest(unittest.TestCase):
         recent = search.internal_search(self.db, {"query": "recencyneedle", "ranking": "recent", "limit": 5}, self.reg)
         self.assertEqual(Path(recent["results"][0]["path"]).name, "newest_low_bm25.md")
 
-        # Anchor + 1 content term hits rung 8
-        r8 = search.internal_search(self.db, {"query": "tool_helper feedback opinion useful noise", "ranking": "bm25"}, self.reg)
-        self.assertEqual(r8["rung"], 8)
-        self.assertTrue(r8["relaxed"])
-        self.assertEqual([Path(r["path"]).name for r in r8["results"]], ["report.md"])
+        # Step 6 joins remaining words with OR; both docs pass the weight floor
+        r6 = search.internal_search(self.db, {"query": "tool_helper feedback opinion useful noise", "ranking": "bm25"}, self.reg)
+        self.assertEqual(r6["rung"], 6)
+        self.assertTrue(r6["relaxed"])
+        self.assertEqual({Path(r["path"]).name for r in r6["results"]}, {"report.md", "other1.md"})
 
         # _allowed_hit rejects symlink pointing to denied secret target
         secret = self.dir / ".env"

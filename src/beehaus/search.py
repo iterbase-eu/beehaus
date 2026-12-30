@@ -1,8 +1,9 @@
-"""Full-text search, 11-rung relaxation ladder, boolean parser, hybrid/recent ranking, timeline, and status."""
+"""Full-text search, the staircase for plain questions, boolean parser, hybrid/recent ranking, timeline, and status."""
 
 from __future__ import annotations
 
 import datetime
+import itertools
 import math
 import os
 import re
@@ -11,7 +12,7 @@ import sqlite3
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 from .config import canonical_disk_path, validate_source_root
 from .guards import clean_highlighted_snippet
@@ -38,8 +39,8 @@ TRANSCRIPT_KINDS = ("claude", "antigravity", "codex", "gemini-cli")
 BOOL_MAX_TERMS = 32
 BOOL_MAX_DEPTH = 8
 
-# Relaxation ladder: when the exact query (rung 0) finds nothing, search tries looser
-# FTS5 expressions, strictest first. The first rung with a policy-passing hit answers alone.
+# The staircase: every step asks for less than the one before, and the search goes down until it
+# has enough hits. Those of an earlier step always stand before those of a later one.
 RELAX_OPERATORS = frozenset({"and", "or", "not", "near"})
 RELAX_STOPWORDS = frozenset(
     """a an the and or not nor of to in on at by for from with without into onto over under
@@ -51,8 +52,14 @@ de da das dos para com uma que pelo pela""".split()
 )
 RELAX_CAP = 10
 RELAX_MAX_EXPR = 1900
-RELAX_MAX_MATCH = 9
 RELAX_MAX_CANDIDATES = 24
+# On the last step any of the words will do. One everyday word of a long question is a guess and not
+# an answer, so what a passage has must weigh a quarter of the question, or one word of it on average.
+# A word weighs more the fewer passages have it, and most if none has it.
+LAST_STEP = 6
+LAST_STEP_SHARE = 0.25
+LAST_STEP_MAX_PASSAGES = 20_000
+LAST_STEP_MAX_ROWS = 150
 # A word counts as too common when more than half of all passages have it. In a small index that
 # would be nearly every word, so the rule starts at this many passages.
 RELAX_COMMON_MIN_CHUNKS = 20
@@ -68,6 +75,7 @@ BRIDGE_MAX_DOCS = 500
 BRIDGE_MAX_GROUPS = 4
 BRIDGE_MAX_CHUNKS_SQL = 4
 
+_SPLIT_RE = re.compile(r"[^\W_]+")
 _DURATION_RE = re.compile(r"^([0-9]{1,6})([smhdwy]?)$")
 _DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "y": 31536000}
 _EXT_RE = re.compile(r"^[A-Za-z0-9]{1,12}$")
@@ -316,10 +324,6 @@ def _shape(token: str) -> str:
     return "long" if len(token) >= 8 else "short" if len(token) <= 2 else "word"
 
 
-def _is_anchor(token: str) -> bool:
-    return _shape(token) == "ident" and len(token) >= 3 and not re.fullmatch(r"\d+[A-Za-z]{1,4}", token)
-
-
 def _inflect_base(token: str) -> str | None:
     if not token.isalpha() or len(token) < 6:
         return None
@@ -330,29 +334,6 @@ def _inflect_base(token: str) -> str | None:
 def _inflect(token: str) -> str:
     base = _inflect_base(token)
     return _phrase(token) if base is None else _phrase(base) + " *"
-
-
-def _at_least(tokens: list[str], k: int) -> str | None:
-    n = len(tokens)
-    if k <= 0:
-        return ""
-    if k > n:
-        return None
-    if k == n:
-        return " AND ".join(_phrase(t) for t in tokens)
-    if k == 1:
-        return " OR ".join(_phrase(t) for t in tokens)
-    left, right = tokens[: n // 2], tokens[n // 2 :]
-    branches = []
-    for i in range(max(0, k - len(right)), min(k, len(left)) + 1):
-        a, b = _at_least(left, i), _at_least(right, k - i)
-        if a is None or b is None:
-            continue
-        parts = [p for p in (a, b) if p]
-        branches.append(" AND ".join("(" + p + ")" if " OR " in p else p for p in parts))
-    if not branches:
-        return None
-    return branches[0] if len(branches) == 1 else " OR ".join("(" + b + ")" for b in branches)
 
 
 def _or_groups(tokens: list[str], usable: set[str]) -> list[list[str]]:
@@ -370,7 +351,11 @@ def _or_groups(tokens: list[str], usable: set[str]) -> list[list[str]]:
     return [g for g in ([t for t in group if t in usable] for group in groups) if g]
 
 
-def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> list[tuple[int, str]]:
+def _relaxed_rungs(
+    db: sqlite3.Connection, tokens: list[str], rung0: str
+) -> tuple[list[tuple[int, str]], dict[str, float], float]:
+    """Return the steps below step 0 with their FTS5 expressions, what every word that counts
+    weighs, and what the words of a passage must weigh together on the last step."""
     excluded = {_fold(tokens[i + 1]) for i in range(len(tokens) - 1) if tokens[i] == "NOT"}
     seen: set[tuple[str, ...]] = set()
     content: list[str] = []
@@ -403,7 +388,9 @@ def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> lis
             else {}
         )
         df: dict[str, int | None] = {
-            token: (min(found.get(term, 0) for term in _fold(token)) if token.isascii() else None)
+            token: min(found.get(term, 0) for term in _fold(token))
+            if token.isascii()
+            else db.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH ?", [_phrase(token)]).fetchone()[0]
             for token in content
         }
         inflect_bases = {
@@ -453,65 +440,51 @@ def _relaxed_rungs(db: sqlite3.Connection, tokens: list[str], rung0: str) -> lis
         keep = set(sorted(candidates, key=lambda token: (cost(token), candidates.index(token)))[:cap])
         return [token for token in candidates if token in keep]
 
+    weight = {
+        token: 1.0 if (doc_freq := df[token]) is None else math.log1p((n_chunks - doc_freq + 0.5) / (doc_freq + 0.5))
+        for token in content
+    }
     whole = _or_groups(tokens, set(content)) if "OR" in tokens else []
-    any_of = (
-        [(11, " OR ".join(_phrase(t) for t in whole[0] if t in present))]
-        if len(whole) == 1 and len(whole[0]) > 1 and any(t in present for t in whole[0])
-        else []
-    )
+    if not weight or (len(whole) == 1 and len(whole[0]) > 1):
+        need = 0.0  # OR between all words: any of them is what the person asked for
+    else:
+        need = min(LAST_STEP_SHARE, 1 / len(weight)) * sum(weight.values()) * (1 - 1e-9)
+    if len(present) == 1 and weight[present[0]] < need:
+        return [], weight, need
+
     rungs: list[tuple[int, str]] = []
-    lone = (
-        bool(absent)
-        and len(present) == 1
-        and not (
-            _is_anchor(present[0])
-            or (df[present[0]] is not None and df[present[0]] * 200 <= n_chunks)
-        )
-    )
-    if not lone:
-        if filler and not absent and content:
-            rungs.append((1, " AND ".join(_phrase(t) for t in content)))
-        if absent and present:
-            rungs.append((2, " AND ".join(_phrase(t) for t in present)))
-        groups = _or_groups(tokens, set(present)) if "OR" in tokens else []
-        if len(groups) > 1 and any(len(g) > 1 for g in groups):
-            rungs.append(
-                (
-                    3,
-                    " AND ".join(
-                        _phrase(g[0]) if len(g) == 1 else "(" + " OR ".join(_phrase(t) for t in g) + ")"
-                        for g in groups
-                    ),
-                )
+    if filler and not absent and content:
+        rungs.append((1, " AND ".join(_phrase(t) for t in content)))
+    if absent and present:
+        rungs.append((2, " AND ".join(_phrase(t) for t in present)))
+    groups = _or_groups(tokens, set(present)) if "OR" in tokens else []
+    if len(groups) > 1 and any(len(g) > 1 for g in groups):
+        rungs.append(
+            (
+                3,
+                " AND ".join(
+                    _phrase(g[0]) if len(g) == 1 else "(" + " OR ".join(_phrase(t) for t in g) + ")"
+                    for g in groups
+                ),
             )
-        inflected = [_inflect(t) for t in present]
-        if any(p.endswith("*") for p in inflected):
-            rungs.append((4, " AND ".join(inflected)))
-        best = top(present, RELAX_CAP)
-        if len(best) < len(present):
-            rungs.append((5, " AND ".join(_phrase(t) for t in best)))
-        n = len(best)
-        anchors = [t for t in best if _is_anchor(t)]
-        min_k = max(2, len(anchors) + 1, n - 5) if 0 < len(anchors) < n else max(2, (n + 1) // 2)
-        for k in range(n - 1, min_k - 1, -1):
-            use = best
-            while True:
-                expr = _at_least(use, k)
-                keep = [t for t in anchors if t in use]
-                if expr and keep:
-                    expr = "(" + " OR ".join(_phrase(t) for t in keep) + ") AND (" + expr + ")"
-                if not expr or len(expr) <= RELAX_MAX_EXPR or len(use) <= k + 1:
-                    break
-                use = top(use, len(use) - 1)
-            if expr:
-                rungs.append((5 + (n - k), expr))
+        )
+    inflected = [_inflect(t) for t in present]
+    if any(p.endswith("*") for p in inflected):
+        rungs.append((4, " AND ".join(inflected)))
+    best = top(present, RELAX_CAP)
+    if len(best) < len(present):
+        rungs.append((5, " AND ".join(_phrase(t) for t in best)))
+    while len(best) > 3 and sum(df[t] or 0 for t in best) > LAST_STEP_MAX_PASSAGES:
+        best.remove(max(best, key=lambda token: df[token] or 0))
+    # A word that is only there with another ending is searched with its endings.
+    rungs.append((LAST_STEP, " OR ".join(_inflect(t) if t in inflect_bases else _phrase(t) for t in best)))
     plan: list[tuple[int, str]] = []
-    tried = {rung0}
-    for step, expr in rungs + any_of:
+    tried = {rung0, ""}
+    for step, expr in rungs:
         if len(expr) <= RELAX_MAX_EXPR and expr not in tried:
             tried.add(expr)
             plan.append((step, expr))
-    return plan[:RELAX_MAX_MATCH]
+    return plan, weight, need
 
 
 def _copy_key(path: str) -> tuple[bool, int, str]:
@@ -609,18 +582,57 @@ def _has_docs_fts(db: sqlite3.Connection) -> bool:
     )
 
 
+def _plain(text: str) -> str:
+    """Lower case and without accents."""
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        for mark in [ch for ch in set(text) if unicodedata.category(ch) == "Mn"]:
+            text = text.replace(mark, "")
+    return text.lower()
+
+
 def _norm_words(text: str | None) -> set[str]:
-    if not text:
-        return set()
-    decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    return {word.lower() for word in re.findall(r"\w+", stripped)}
+    return set(re.findall(r"\w+", _plain(text or "")))
+
+
+def _spaced(plain: str) -> str:
+    """The words of a plain text as the index splits them, one space around each. So tool_helper is two."""
+    return f" {' '.join(_SPLIT_RE.findall(plain))} "
+
+
+def _forms(token: str) -> tuple[str, ...]:
+    """What to look for in a spaced text: the token and, as on step 4, the beginning of its other endings."""
+    base = _inflect_base(token)
+    word = _spaced(_plain(token))
+    return (word,) if base is None else (word, _spaced(_plain(base))[:-1])
+
+
+def _heavy_enough(
+    rows: Iterable[tuple[Any, ...]], weight: dict[str, float], need: float, max_per_doc: int
+) -> Iterator[tuple[Any, ...]]:
+    """Pass on the passages of the last step whose words weigh enough. The best ones come first,
+    so after LAST_STEP_MAX_ROWS there is nothing left worth looking at."""
+    forms = [(_forms(token), value) for token, value in weight.items()]
+    passed: set[str] = set()
+    for row in itertools.islice(rows, LAST_STEP_MAX_ROWS):
+        if max_per_doc == 1 and row[0] in passed:
+            continue
+        plain = _plain(row[14])
+        # Most passages end here: even with every word that may be in there, they are too light.
+        if 0 < sum(value for looks, value in forms if looks[-1].split()[0] in plain) < need:
+            continue
+        body = _spaced(plain)
+        found = sum(value for looks, value in forms if any(look in body for look in looks))
+        # The index says that a word is there. If Python sees none, it reads this script differently.
+        if found >= need or not found:
+            passed.add(row[0])
+            yield row
 
 
 # Row layout in search:
 # 0: path, 1: title, 2: snippet, 3: mtime_ns, 4: kind, 5: source_id, 6: sha256,
 # 7: visibility, 8: extracted_sha256, 9: size_bytes, 10: start_line, 11: end_line,
-# 12: section_heading, [13: rank (if hybrid)]
+# 12: section_heading, 13: rank, 14: body. On the last step 2 is the id of the passage until the hits are chosen.
 
 
 def _collect(
@@ -1260,13 +1272,13 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
 
     size_select = _doc_size_select(db)
     extra_select = _chunk_extra_select(db)
-    score_select = ",chunks_fts.rank" if ranking == "hybrid" else ""
     hl_tok = secrets.token_hex(8)
     hl_open = f"BHHL{hl_tok}S"
     hl_close = f"BHHL{hl_tok}E"
+    snippet = f"snippet(chunks_fts,0,'{hl_open}','{hl_close}','...',32)"
     select_prefix = (
-        f"SELECT d.path,d.title,snippet(chunks_fts,0,'{hl_open}','{hl_close}','...',32),d.mtime_ns,"
-        f"d.kind,d.source_id,d.sha256,d.visibility,d.extracted_sha256{size_select}{extra_select}{score_select} "
+        f"SELECT d.path,d.title,{snippet},d.mtime_ns,"
+        f"d.kind,d.source_id,d.sha256,d.visibility,d.extracted_sha256{size_select}{extra_select},chunks_fts.rank,c.body "
         "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
         "JOIN documents d ON d.id=c.document_id"
     )
@@ -1278,8 +1290,13 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
 
     compiled, fmatcher = _compile_search_policy(registry)
 
-    def run_expr(expr: str) -> list[tuple[Any, ...]]:
-        if ranking == "recent":
+    found: list[tuple[Any, ...]] = []
+    rung, sent = 0, query
+    weight: dict[str, float] = {}
+    need = 0.0
+
+    def run_expr(expr: str, step: int = 0) -> list[tuple[Any, ...]]:
+        if ranking == "recent" and step < LAST_STEP:
             return _execute_recent(
                 db,
                 expr,
@@ -1292,8 +1309,14 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
                 compiled=compiled,
                 forgotten_matcher=fmatcher,
             )
+        if step < LAST_STEP:
+            rows: Iterable[tuple[Any, ...]] = db.execute(sql, [expr, *args[1:]])
+        else:
+            # Many passages are looked at here, so only those that become hits get a snippet, see below.
+            rows = db.execute(sql.replace(snippet, "c.id", 1), [expr, *args[1:]])
+            rows = _heavy_enough(rows, weight, need, max_per_doc)
         return _collect(
-            db.execute(sql, [expr, *args[1:]]),
+            rows,
             pool,
             registry,
             db,
@@ -1304,18 +1327,32 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
             forgotten_matcher=fmatcher,
         )
 
-    unique = run_expr(query)
-    rung, sent = 0, query
+    def add(step: int, expr: str, rows: list[tuple[Any, ...]]) -> bool:
+        """Put the hits of a step behind those of the earlier ones. True if that is enough."""
+        nonlocal rung, sent
+        if rows and not found:
+            rung, sent = step, expr
+        if ranking == "recent" and step == LAST_STEP:
+            # Here a hit has only some of the words, so the best ones come first and then the newest.
+            rows = _rerank(rows, "hybrid", wanted, raw_query, syntax)
+        for row in _rerank(rows, ranking, pool, raw_query, syntax):
+            same = [other for other in found if (other[6] or other[0]) == (row[6] or row[0])]
+            if len(same) < max_per_doc and row[10:12] not in [other[10:12] for other in same]:
+                found.append(row)
+            if len(found) == wanted:
+                return True
+        return ranking == "recent" and bool(found)
+
+    enough = add(0, query, run_expr(query)) or syntax == "boolean"
     if (
-        not unique
+        not found
         and where
         and db.execute("SELECT 1 FROM documents d WHERE " + " AND ".join(where) + " LIMIT 1", args[1:]).fetchone()
         is None
     ):
         return empty_envelope
-    if not unique and syntax == "plain" and len(tokens) >= 2:
-        has_docs_fts = _has_docs_fts(db)
-        unique = _metadata_bridge(
+    if not enough and len(tokens) >= 2:
+        bridged = _metadata_bridge(
             db,
             tokens,
             select_prefix,
@@ -1325,29 +1362,32 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
             wanted,
             ranking,
             registry,
-            has_docs_fts,
+            _has_docs_fts(db),
             max_per_doc=max_per_doc,
             compiled=compiled,
             forgotten_matcher=fmatcher,
         )
-    if not unique and syntax == "plain":
-        for candidate_rung, expr in _relaxed_rungs(db, tokens, query):
-            unique = run_expr(expr)
-            if unique:
-                rung, sent = candidate_rung, expr
+        enough = add(0, query, bridged)
+    if not enough:
+        rungs, weight, need = _relaxed_rungs(db, tokens, query)
+        for step, expr in rungs:
+            if add(step, expr, run_expr(expr, step)):
                 break
 
-    unique = _rerank(unique, ranking, wanted, raw_query, syntax)
     results = []
-    for row in unique:
+    forms = [(token, _forms(token)) for token in weight]
+    for row in found:
         mtime_s = row[3] / 1e9
         mtime_iso = datetime.datetime.fromtimestamp(mtime_s, tz=datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         )
+        text = row[2] or ""
+        if isinstance(text, int):  # from the last step, so expr is still the right one
+            text = db.execute(f"SELECT {snippet} FROM chunks_fts WHERE chunks_fts MATCH ? AND rowid=?", [expr, text]).fetchone()[0]
         item: dict[str, Any] = {
             "path": row[0],
             "title": row[1],
-            "snippet": clean_highlighted_snippet(row[2] or "", hl_open, hl_close),
+            "snippet": clean_highlighted_snippet(text, hl_open, hl_close),
             "heading": row[12] if isinstance(row[12], str) and row[12] else "",
             "start_line": row[10] if row[10] is not None else 1,
             "end_line": row[11] if row[11] is not None else 1,
@@ -1363,6 +1403,9 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
             item["size_bytes"] = row[9]
         if isinstance(row[12], str) and row[12]:
             item["section_heading"] = row[12]
+        shown = _spaced(_plain(" ".join((row[14], item["heading"], row[1] or "", row[0])))) if weight else ""
+        if missing := [token for token, looks in forms if not any(look in shown for look in looks)]:
+            item["missing"] = missing
         results.append(item)
 
     return {

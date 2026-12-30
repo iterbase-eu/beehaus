@@ -81,20 +81,22 @@ class SearchRelaxTimelineTest(unittest.TestCase):
         docs.update({"c%02d" % n: "usual extra%02d" % n for n in range(30)})
         self.answer(self.run_search(self.fixture(docs), "alpha bravo usual"), 1, '"alpha" AND "bravo"', ["a"])
 
-        # Rung 2: drop absent token
-        self.answer(self.run_search(self.fixture(T5), "alpha bravo zzzabsent"), 2, '"alpha" AND "bravo"', ["a"])
-        # Lone weak token refused; anchor allowed
-        self.answer(self.run_search(self.fixture(T5), "zzzabsent alpha"), 0, '"zzzabsent" AND "alpha"', [])
+        # Rung 2: drop absent token, then step 6 fills remaining slots
+        self.answer(self.run_search(self.fixture(T5), "alpha bravo zzzabsent"), 2, '"alpha" AND "bravo"', ["a", "b"])
+        # Rare single surviving word passes the floor; anchor also passes
+        self.answer(self.run_search(self.fixture(T5), "zzzabsent alpha"), 2, '"alpha"', ["b", "a"])
         self.answer(self.run_search(self.fixture({"k": "tool_helper note"}), "zzzabsent tool_helper"), 2, '"tool_helper"', ["k"])
 
         # Rung 3: explicit OR groups
         fx_or = self.fixture({"a": "beryl xeon tower", "b": "proliant elitedesk"})
-        self.answer(self.run_search(fx_or, "beryl EliteDesk OR Xeon tower"), 3, '"beryl" AND ("EliteDesk" OR "Xeon") AND "tower"', ["a"])
+        res_or3 = self.run_search(fx_or, "beryl EliteDesk OR Xeon tower")
+        self.assertEqual((res_or3["rung"], res_or3["relaxed"], res_or3["query_sent"]), (3, True, '"beryl" AND ("EliteDesk" OR "Xeon") AND "tower"'))
+        self.assertEqual([Path(r["path"]).stem for r in res_or3["results"]], ["a", "b"])
 
-        # Rung 11: whole OR query
+        # Rung 6: whole OR query
         fx_whole = self.fixture({"a": "alpha", "b": "bravo"})
         res_or = self.run_search(fx_whole, "alpha OR bravo")
-        self.assertEqual((res_or["rung"], res_or["relaxed"], res_or["query_sent"]), (11, True, '"alpha" OR "bravo"'))
+        self.assertEqual((res_or["rung"], res_or["relaxed"], res_or["query_sent"]), (6, True, '"alpha" OR "bravo"'))
         self.assertEqual({Path(r["path"]).stem for r in res_or["results"]}, {"a", "b"})
 
         # NOT excludes operand in plain mode
@@ -102,9 +104,12 @@ class SearchRelaxTimelineTest(unittest.TestCase):
         self.answer(res_not, 1, '"alpha" AND "gamma"', ["a"])
         self.assertNotIn("beta", res_not["query_sent"])
 
-        # Rung 4: inflection / prefix
+        # Rung 4: inflection / prefix, followed by step 6 partial hits
         fx_inf = self.fixture({"a": "alpha containers restarted", "b": "container", "c": "restart"})
-        self.answer(self.run_search(fx_inf, "alpha container restart"), 4, '"alpha" AND "container" * AND "restart" *', ["a"])
+        res_inf = self.run_search(fx_inf, "alpha container restart")
+        self.assertEqual((res_inf["rung"], res_inf["relaxed"], res_inf["query_sent"]), (4, True, '"alpha" AND "container" * AND "restart" *'))
+        self.assertEqual(Path(res_inf["results"][0]["path"]).stem, "a")
+        self.assertEqual({Path(r["path"]).stem for r in res_inf["results"][1:]}, {"b", "c"})
 
         # Rung 5: top 10
         words = "amber birch cedar dingo egret fjord gecko heron ibex koala".split()
@@ -112,29 +117,26 @@ class SearchRelaxTimelineTest(unittest.TestCase):
         docs5.update({"l%d" % n: "lemur wren%d" % n for n in range(3)})
         self.answer(self.run_search(self.fixture(docs5), " ".join(words + ["lemur"])), 5, quoted(words), ["a"])
 
-        # Rung 6 and 7: coverage
+        # Rung 6: any remaining word with OR, ranked by BM25 with floor
         fx11 = self.fixture(T11)
         self.answer(
             self.run_search(fx11, "alpha bravo charlie delta"),
             6,
-            '(("alpha" OR "bravo") AND "charlie" AND "delta") OR ("alpha" AND "bravo" AND ("charlie" OR "delta"))',
-            ["a"],
+            '"alpha" OR "bravo" OR "charlie" OR "delta"',
+            ["a", "b"],
         )
         self.answer(
             self.run_search(fx11, "alpha bravo charlie delta echo"),
-            7,
-            '("charlie" AND "delta" AND "echo") OR (("alpha" OR "bravo") AND (("delta" AND "echo") OR ("charlie" AND ("delta" OR "echo")))) OR ("alpha" AND "bravo" AND ("charlie" OR "delta" OR "echo"))',
-            ["a"],
+            6,
+            '"alpha" OR "bravo" OR "charlie" OR "delta" OR "echo"',
+            ["a", "b"],
         )
 
-        # Anchor + coverage
+        # Step 6 returns all floor-passing matches without pinning code identifiers
         fx_anc = self.fixture({"a": "tool_helper alpha bravo", "b": "alpha bravo charlie"})
-        self.answer(
-            self.run_search(fx_anc, "tool_helper alpha bravo charlie"),
-            6,
-            '("tool_helper") AND ((("tool_helper" OR "alpha") AND "bravo" AND "charlie") OR ("tool_helper" AND "alpha" AND ("bravo" OR "charlie")))',
-            ["a"],
-        )
+        res_anc = self.run_search(fx_anc, "tool_helper alpha bravo charlie")
+        self.assertEqual((res_anc["rung"], res_anc["relaxed"], res_anc["query_sent"]), (6, True, '"tool_helper" OR "alpha" OR "bravo" OR "charlie"'))
+        self.assertEqual({Path(r["path"]).stem for r in res_anc["results"]}, {"a", "b"})
 
     def test_fts5_special_chars_and_bounds_and_no_fts5vocab(self):
         fx = self.fixture(T5)
@@ -143,7 +145,7 @@ class SearchRelaxTimelineTest(unittest.TestCase):
         for query in ('a"b c*d (e) f:g ^h -i +j NEAR(k l) {m} [n] alpha zzzabsent', "___ alpha", "NOT", '"', "*", "alpha OR"):
             self.run_search(fx, query)
             tokens = re.findall(r"\w+", query)
-            for _, expr in search._relaxed_rungs(db, tokens, quoted(tokens)):
+            for _, expr in search._relaxed_rungs(db, tokens, quoted(tokens))[0]:
                 self.assertIsNotNone(GRAMMAR.fullmatch(expr), expr)
                 db.execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH ?", [expr]).fetchone()
 
@@ -151,7 +153,7 @@ class SearchRelaxTimelineTest(unittest.TestCase):
         t11 = self.fixture(T11)
         with mock.patch.object(search, "RELAX_VOCAB_DDL", "CREATE VIRTUAL TABLE IF NOT EXISTS temp.bh_vocab USING nosuchmodule(x)"):
             res = self.run_search(t11, "alpha bravo charlie delta")
-            self.assertEqual((res["rung"], [Path(r["path"]).stem for r in res["results"]]), (6, ["a"]))
+            self.assertEqual((res["rung"], [Path(r["path"]).stem for r in res["results"]]), (6, ["a", "b"]))
 
         # <= 10 FTS statements after rung 0
         fx10 = self.fixture({"a": "kappa lamda", "b": "sigma omega", "c": "theta gamma", "d": "delta alpha", "e": "bravo tango"})
@@ -159,7 +161,8 @@ class SearchRelaxTimelineTest(unittest.TestCase):
         log = []
         with mock.patch.object(search, "connect", recording(log)):
             res10 = self.run_search(fx10, " ".join(tokens10))
-        self.answer(res10, 0, quoted(tokens10), [])
+        self.assertEqual((res10["rung"], res10["relaxed"]), (6, True))
+        self.assertEqual({Path(r["path"]).stem for r in res10["results"]}, {"a", "b", "c", "d", "e"})
         matches = [sql for sql, _ in log if "chunks_fts MATCH" in sql]
         vocab = [sql for sql, _ in log if "FROM temp.bh_vocab" in sql]
         self.assertLessEqual(len(matches) - 1 + len(vocab), 10)

@@ -101,12 +101,11 @@ class SearchRelaxOrderingTest(unittest.TestCase):
 
     def test_bare_operator_words(self):
         fx = self.fixture({"a": "alpha", "b": "bravo"})
-        for query in ("alpha OR bravo", '"alpha" "OR" "bravo"'):
+        for query in ("alpha OR bravo", '"alpha" "OR" "bravo"', "alpha AND bravo"):
             res = self.run_search(fx, query)
-            self.assertEqual((res["rung"], res["relaxed"], res["query_sent"]), (11, True, '"alpha" OR "bravo"'))
+            self.assertEqual((res["rung"], res["relaxed"], res["query_sent"]), (6, True, '"alpha" OR "bravo"'))
             self.assertEqual({Path(row["path"]).stem for row in res["results"]}, {"a", "b"})
-        self.answer(self.run_search(fx, "zzzabsent OR alpha"), 11, '"alpha"', ["a"])
-        self.answer(self.run_search(fx, "alpha AND bravo"), 0, '"alpha" AND "AND" AND "bravo"', [])
+        self.answer(self.run_search(fx, "zzzabsent OR alpha"), 2, '"alpha"', ["a"])
         self.answer(self.run_search(fx, "NEAR alpha NOT bravo"), 1, '"alpha"', ["a"])
 
     def test_a_whole_sentence_finds_the_only_chat_of_a_new_user(self):
@@ -127,12 +126,9 @@ class SearchRelaxOrderingTest(unittest.TestCase):
     def test_coverage_ranks_rows_missing_a_common_token_first(self):
         docs = {"a": "rareone raretwo shared", "b": "shared usual rareone"}
         docs.update({"c%d" % n: "shared usual extra%d" % n for n in range(10)})
-        self.answer(
-            self.run_search(self.fixture(docs), "rareone raretwo shared usual"),
-            6,
-            '(("rareone" OR "raretwo") AND "shared" AND "usual") OR ("rareone" AND "raretwo" AND ("shared" OR "usual"))',
-            ["a", "b"],
-        )
+        res = self.run_search(self.fixture(docs), "rareone raretwo shared usual")
+        self.assertEqual((res["rung"], res["relaxed"], res["query_sent"]), (6, True, '"rareone" OR "raretwo" OR "shared" OR "usual"'))
+        self.assertEqual([Path(row["path"]).stem for row in res["results"][:2]], ["a", "b"])
 
     def test_hyphenated_query(self):
         fx = self.fixture({"a": "panel-gateway relay"})
@@ -142,24 +138,26 @@ class SearchRelaxOrderingTest(unittest.TestCase):
     def test_non_ascii_token_counts_as_present(self):
         fx = self.fixture({"a": "caf\u00e9 lait"})
         self.answer(self.run_search(fx, "caf\u00e9 lait zzzabsent"), 2, '"caf\u00e9" AND "lait"', ["a"])
-        self.answer(self.run_search(fx, "caf\u00e9 zzzabsent"), 0, '"caf\u00e9" AND "zzzabsent"', [])
+        res = self.run_search(fx, "caf\u00e9 zzzabsent")
+        self.answer(res, 2, '"caf\u00e9"', ["a"])
+        self.assertEqual(res["results"][0].get("missing"), ["zzzabsent"])
 
     def test_every_relaxed_expression_fits_the_bound(self):
         tokens = ["tok%02d" % n + "x" * 37 for n in range(10)]
         directory, _ = self.fixture({"d%d" % n: tok for n, tok in enumerate(tokens)})
-        plan = search._relaxed_rungs(self.connect(directory), tokens, quoted(tokens))
-        self.assertEqual([step for step, _ in plan], [7, 8, 9, 10])
+        plan, _, _ = search._relaxed_rungs(self.connect(directory), tokens, quoted(tokens))
+        self.assertEqual([step for step, _ in plan], [6])
         self.assertTrue(all(len(expr) <= 1900 for _, expr in plan))
 
     def test_filters_apply_at_every_rung(self):
         fx = self.fixture(T5)
-        self.answer(self.run_search(fx, "alpha bravo zzzabsent"), 2, '"alpha" AND "bravo"', ["a"])
+        self.answer(self.run_search(fx, "alpha bravo zzzabsent"), 2, '"alpha" AND "bravo"', ["a", "b"])
         for extra in ({"kinds": ["claude"]}, {"ext": "txt"}, {"root": str(fx[0] / "elsewhere")}):
             with self.subTest(filters=sorted(extra)):
                 self.answer(self.run_search(fx, "alpha bravo zzzabsent", **extra), 0, '"alpha" AND "bravo" AND "zzzabsent"', [])
         aged = self.fixture(T5, old=("a",))
-        self.answer(self.run_search(aged, "alpha bravo zzzabsent", since_seconds=3600), 0, '"alpha" AND "bravo" AND "zzzabsent"', [])
-        self.answer(self.run_search(aged, "alpha bravo zzzabsent"), 2, '"alpha" AND "bravo"', ["a"])
+        self.answer(self.run_search(aged, "alpha bravo zzzabsent", since_seconds=3600), 6, '"alpha" OR "bravo"', ["b"])
+        self.answer(self.run_search(aged, "alpha bravo zzzabsent"), 2, '"alpha" AND "bravo"', ["a", "b"])
 
     def test_policy_applies_at_relaxed_rungs(self):
         fx = self.fixture({"a": "alpha bravo", "c": "alpha bravo charlie"})
@@ -184,10 +182,12 @@ class SearchRelaxOrderingTest(unittest.TestCase):
             with self.subTest(filters=sorted(extra)):
                 log: list[tuple[str, list]] = []
                 with mock.patch.object(search, "connect", recording(log)):
-                    self.answer(self.run_search(fx, "alpha bravo zzzabsent", **extra), 2, '"alpha" AND "bravo"', ["a"])
+                    self.answer(self.run_search(fx, "alpha bravo zzzabsent", **extra), 2, '"alpha" AND "bravo"', ["a", "b"])
                 matches = [(sql, params) for sql, params in log if "chunks_fts MATCH" in sql]
-                self.assertGreater(len(matches), 1)
-                self.assertTrue(all(sql.endswith(" ORDER BY rank") for sql, _ in matches))
+                # The snippet of a single hit needs no order.
+                ranked_matches = [(sql, params) for sql, params in matches if not sql.endswith(" AND rowid=?")]
+                self.assertGreater(len(ranked_matches), 1)
+                self.assertTrue(all(sql.endswith(" ORDER BY rank") for sql, _ in ranked_matches))
                 db = self.connect(fx[0])
                 for sql, params in matches:
                     plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql, params)]
@@ -522,19 +522,19 @@ class SearchRelaxOrderingTest(unittest.TestCase):
     def test_other_ending_stays_in_step_3_or_group(self):
         fx = self.fixture({"a": "beryl xeon tower", "b": "the docker container crashed"})
         tokens = re.findall(r"\w+", "beryl containers OR xeon tower")
-        plan = dict(search._relaxed_rungs(self.connect(fx[0]), tokens, quoted(tokens)))
+        plan = dict(search._relaxed_rungs(self.connect(fx[0]), tokens, quoted(tokens))[0])
         self.assertEqual(plan.get(3), '"beryl" AND ("containers" OR "xeon") AND "tower"')
         self.answer(
             self.run_search(fx, "beryl containers OR xeon tower"),
             3,
             '"beryl" AND ("containers" OR "xeon") AND "tower"',
-            ["a"],
+            ["a", "b"],  # b on the last step, where "container" stands for "containers"
         )
 
     def test_step_2_drops_only_truly_absent_word_and_matches_on_step_4(self):
         fx = self.fixture({"a": "the docker container crashed"})
         tokens = re.findall(r"\w+", "zzzabsent docker containers")
-        plan = dict(search._relaxed_rungs(self.connect(fx[0]), tokens, quoted(tokens)))
+        plan = dict(search._relaxed_rungs(self.connect(fx[0]), tokens, quoted(tokens))[0])
         self.assertEqual(plan.get(2), '"docker" AND "containers"')
         self.assertEqual(plan.get(4), '"docker" * AND "container" *')
         self.answer(

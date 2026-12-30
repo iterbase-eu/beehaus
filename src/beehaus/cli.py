@@ -816,7 +816,13 @@ def _cmd_search(args: argparse.Namespace) -> int:
         safe_path = escape_terminal_text(str(hit["path"]))
         safe_kind = escape_terminal_text(str(hit["kind"]))
         safe_title = escape_terminal_text(str(hit.get("title") or ""))
-        print(f"{safe_path}{line_info} [{safe_kind}] {safe_title}")
+        missing = hit.get("missing") or []
+        missing_note = (
+            f" (without: {', '.join(escape_terminal_text(str(w)) for w in missing)})"
+            if missing
+            else ""
+        )
+        print(f"{safe_path}{line_info} [{safe_kind}] {safe_title}{missing_note}")
         if hit.get("heading"):
             print(f"  {escape_terminal_text(str(hit['heading']))}")
         if hit.get("snippet"):
