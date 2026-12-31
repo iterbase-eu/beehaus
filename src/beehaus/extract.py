@@ -633,7 +633,7 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str, times: l
     if kind in ("chatgpt", "claude-ai"):
         from .exports import extract_imported_chat
 
-        return extract_imported_chat(stream, path)
+        return extract_imported_chat(stream, path, times)
     if is_compressed(path):
         stream = io.BytesIO(zstd.decompress(stream, CHAT_UNPACKED_MAX))
     if kind == "gemini-cli":

@@ -301,8 +301,8 @@ class ExportsTest(unittest.TestCase):
         text = chat_file.read_text(encoding="utf-8")
         self.assertIn("Title: API layout", text)
         self.assertIn("Date: 2024-05-06 12:55 UTC", text)
-        self.assertIn("User:\nPick REST or gRPC?", text)
-        self.assertIn("Assistant:\nPick REST for simple clients.", text)
+        self.assertIn("User, 2024-05-06 12:53 UTC:\nPick REST or gRPC?", text)
+        self.assertIn("Assistant, 2024-05-06 12:55 UTC:\nPick REST for simple clients.", text)
 
     def test_secrets_redacted_before_writing_to_disk(self) -> None:
         secret_tok = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
@@ -937,18 +937,33 @@ class ExportsTest(unittest.TestCase):
                 chat["current_node"] = end
                 parsed = exports._parse_chatgpt(chat)
                 assert parsed is not None
-                self.assertEqual(parsed[3], [("User", "one"), ("Assistant", "two")])
+                self.assertEqual(parsed[3], [("User", "one", 1715000000.0), ("Assistant", "two", 1715000001.0)])
         self.assertEqual(exports._chatgpt_branch({}, None), [])
 
-    def test_claude_takes_the_plain_text_if_the_blocks_have_none(self) -> None:
+    def test_the_text_of_claude_counts_only_without_blocks_because_it_holds_the_thinking(self) -> None:
         messages = [
-            {"sender": "human", "content": [{"type": "thinking", "thinking": "hidden"}], "text": "from the text"},
-            {"sender": "assistant", "content": [{"type": "text", "text": ""}], "text": "this one too"},
-            {"sender": "human", "content": [{"type": "text", "text": "from the block"}], "text": "not this"},
+            {"sender": "human", "content": [], "text": "from the text"},
+            {"sender": "assistant", "content": [{"type": "thinking", "thinking": "let me see"}], "text": "let me see"},
+            {"sender": "assistant", "content": [{"type": "text", "text": "said"}], "text": "let me see\n\nsaid"},
         ]
         parsed = exports._parse_claude({"uuid": "c1", "name": "t", "chat_messages": messages})
         assert parsed is not None
-        self.assertEqual([body for _who, body in parsed[3]], ["from the text", "this one too", "from the block"])
+        self.assertEqual([body for _who, body, _when in parsed[3]], ["from the text", "said"])
+
+    def test_every_message_keeps_its_own_time(self) -> None:
+        day = 86400.0
+        chat = _make_chatgpt_conv("c1", "t", [
+            ("user", "first swallow " + "words of the first day " * 200, 1715000000.0),
+            ("assistant", "then a zebrafinch " + "words of the last day " * 200, 1715000000.0 + 30 * day),
+        ])
+        rc, _out, err = self._run_cli(["import", str(self._export("days.json", [chat])), "--yes"])
+        self.assertEqual(rc, 0, err)
+        saved = self._saved(config.data_dir())
+        self.assertIn("\nUser, 2024-05-06 12:53 UTC:\nfirst swallow", saved)
+        self.assertIn("\nAssistant, 2024-06-05 12:53 UTC:\nthen a zebrafinch", saved)
+        for word, day_said in (("swallow", "2024-05-06T12:53:00Z"), ("zebrafinch", "2024-06-05T12:53:00Z")):
+            rc, out, err = self._run_cli(["search", word, "--json"])
+            self.assertEqual([hit["modified_time"] for hit in json.loads(out)["results"]], [day_said], err)
 
     def test_every_form_of_a_time_counts_on_every_python(self) -> None:
         noon = datetime.datetime(2025, 5, 1, 12, tzinfo=datetime.timezone.utc).timestamp()

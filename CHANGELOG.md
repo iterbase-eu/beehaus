@@ -4,7 +4,7 @@ All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are doc
 
 ## 1.5.0
 
-- **Chats from ChatGPT and claude.ai.** Both send you all your chats as a ZIP file if you ask for it in their settings. `beehaus import FILE` says what it found, asks, cuts out keys and passwords and saves one text file for each chat in its own folder. Your agent then finds them like all others. Do it again with a newer file whenever you like.
+- **Chats from ChatGPT and claude.ai.** Both give you all your chats as a ZIP file if you ask for it in their settings. `beehaus import FILE` says what it found, asks, cuts out keys and passwords and saves one text file for each chat in its own folder. Your agent then finds them like all others. Do it again with a newer file whenever you like.
 - **Every passage of a chat has the day when it was said.** Until now all passages of a chat had the date of its file, so in a chat that goes on for weeks an old decision looked like one of today. Now the search shows the day when it was said, prefers what is newer by that day, and `--since 7d` finds only what was said in the last seven days. After the update your chats are read once more by themselves.
 - **You see which folders are left out.** Beehaus doesn't read folders with names like `build`, `data` or `backup`. If one of them has notes, `add`, `setup` and `status` name it now, and `beehaus add FOLDER` reads it.
 - If an older version of Beehaus writes to the same index, for example a plugin without the update, a long chat could be cut off again. The next refresh repairs that now.

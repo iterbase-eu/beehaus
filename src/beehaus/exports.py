@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterator, Optional, Tuple
 
 from . import config
 from .extract import TRANSCRIPT_MAX_BYTES, _normalize_title, _safe_utf8, decode_text_bytes, read_time_ns
@@ -36,6 +36,7 @@ _CHUNK_BYTES = 1024 * 1024
 _CONV_RE = re.compile(r"^conversations(?:-[^/]*)?\.json$", re.IGNORECASE)
 _SEP_RE = re.compile(r"[ \t\r\n,]*")
 _CITE_RE = re.compile(r"\ue200[^\ue201]*\ue201|[\ue200-\ue206]|\x00")
+_SPEAKER_RE = re.compile(r"(?:User|Assistant), (\d{4}-\d\d-\d\d \d\d:\d\d) UTC:", re.ASCII)
 _MONTHS = ("January", "February", "March", "April", "May", "June",
            "July", "August", "September", "October", "November", "December")
 
@@ -48,9 +49,15 @@ def _clean_str(value: Any) -> str:
     return value.replace("\x00", "").strip() if isinstance(value, str) else ""
 
 
-def extract_imported_chat(stream: BinaryIO, path: Path) -> tuple[str, str]:
-    """Read an imported chat file and take its title from the first header line."""
+def extract_imported_chat(
+    stream: BinaryIO, path: Path, times: list[tuple[int, int]] | None = None
+) -> tuple[str, str]:
+    """Read an imported chat file. The first line has the title, and every message begins with speaker and time."""
     text = decode_text_bytes(stream.read(TRANSCRIPT_MAX_BYTES))
+    for number, line in enumerate(text.split("\n") if times is not None else (), 1):
+        found = _SPEAKER_RE.fullmatch(line)
+        if found and times is not None and (when := read_time_ns(f"{found[1]}:00")) is not None:
+            times.append((number, when))
     first = text.split("\n", 1)[0].strip()
     raw_title = first[6:].strip() if first.startswith("Title:") else ""
     return _safe_utf8(_normalize_title(raw_title) or path.name), _safe_utf8(text)
@@ -208,7 +215,11 @@ def _chatgpt_branch(mapping: dict[str, Any], current_node: Any) -> list[dict[str
     return list(reversed(chain))
 
 
-def _parse_chatgpt(chat: Any) -> tuple[str, str, float | None, list[tuple[str, str]]] | None:
+# One message: speaker, text, time.
+_Turn = Tuple[str, str, Optional[float]]
+
+
+def _parse_chatgpt(chat: Any) -> tuple[str, str, float | None, list[_Turn]] | None:
     if not isinstance(chat, dict) or not isinstance(chat.get("mapping"), dict):
         return None
     turns, last_ts = [], None
@@ -229,28 +240,31 @@ def _parse_chatgpt(chat: Any) -> tuple[str, str, float | None, list[tuple[str, s
         parts = [_CITE_RE.sub("", part).strip() for part in content.get("parts") or () if isinstance(part, str)]
         body = "\n".join(part for part in parts if part)
         if body:
-            turns.append(("User" if role == "user" else "Assistant", body))
             ts = _unix_time(msg.get("create_time")) or _unix_time(msg.get("update_time"))
+            turns.append(("User" if role == "user" else "Assistant", body, ts))
             if ts is not None:
                 last_ts = max(last_ts, ts) if last_ts is not None else ts
     last_ts = last_ts or _unix_time(chat.get("update_time")) or _unix_time(chat.get("create_time"))
     return _clean_str(chat.get("conversation_id") or chat.get("id")), _clean_str(chat.get("title")), last_ts, turns
 
 
-def _parse_claude(chat: Any) -> tuple[str, str, float | None, list[tuple[str, str]]] | None:
+def _parse_claude(chat: Any) -> tuple[str, str, float | None, list[_Turn]] | None:
     if not isinstance(chat, dict) or not isinstance(chat.get("chat_messages"), list):
         return None
     turns, last_ts = [], None
     for msg in chat["chat_messages"]:
         if not isinstance(msg, dict) or msg.get("sender") not in ("human", "assistant"):
             continue
-        blocks = msg["content"] if isinstance(msg.get("content"), list) else []
-        texts = [_clean_str(b.get("text")) for b in blocks
-                 if isinstance(b, dict) and b.get("type") in ("text", "voice_note")]
-        body = "\n".join(text for text in texts if text) or _clean_str(msg.get("text"))
+        blocks = msg.get("content")
+        if isinstance(blocks, list) and blocks:
+            texts = [_clean_str(b.get("text")) for b in blocks
+                     if isinstance(b, dict) and b.get("type") in ("text", "voice_note")]
+            body = "\n".join(text for text in texts if text)
+        else:  # next to blocks "text" also holds the thinking, so it counts only without them
+            body = _clean_str(msg.get("text"))
         if body:
-            turns.append(("User" if msg["sender"] == "human" else "Assistant", body))
             ts = _iso_time(msg.get("created_at")) or _iso_time(msg.get("updated_at"))
+            turns.append(("User" if msg["sender"] == "human" else "Assistant", body, ts))
             if ts is not None:
                 last_ts = max(last_ts, ts) if last_ts is not None else ts
     last_ts = last_ts or _iso_time(chat.get("updated_at")) or _iso_time(chat.get("created_at"))
@@ -319,15 +333,18 @@ def _private_dir(path: Path) -> Path:
     return path
 
 
-def _format_chat(kind: str, title: str, ts: float | None, turns: list[tuple[str, str]]) -> bytes:
+def _utc(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _format_chat(kind: str, title: str, ts: float | None, turns: list[_Turn]) -> bytes:
     if not title:
         # Filter first and cut then, because half a password is not recognized any more.
-        title = next((redact_text(body).splitlines()[0][:80] for speaker, body in turns if speaker == "User"), "")
+        title = next((redact_text(body).splitlines()[0][:80] for speaker, body, _ in turns if speaker == "User"), "")
     clean_title = re.sub(r"\s+", " ", title).strip() or "Untitled chat"
-    date_text = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "unknown"
-    lines = [f"Title: {clean_title}", f"Date: {date_text}", f"Source: {IMPORT_LABELS[kind]}", ""]
-    for speaker, body in turns:
-        lines.extend((f"{speaker}:", body, ""))
+    lines = [f"Title: {clean_title}", f"Date: {_utc(ts) if ts else 'unknown'}", f"Source: {IMPORT_LABELS[kind]}", ""]
+    for speaker, body, when in turns:
+        lines.extend((f"{speaker}, {_utc(when)}:" if when else f"{speaker}:", body, ""))
     # Remove secrets before writing so raw keys never touch Beehaus's own files on disk.
     return redact_text(_safe_utf8("\n".join(lines).rstrip() + "\n")).encode("utf-8")
 

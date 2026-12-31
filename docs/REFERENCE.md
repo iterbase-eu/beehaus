@@ -58,7 +58,7 @@ Remove a configured project folder from `config.json`, then rebuild and vacuum t
 
 ### `beehaus import`
 
-Read the chats from the ZIP file that ChatGPT or claude.ai sends you, from the unpacked folder, or from its `conversations.json`. It says what it found and asks. Then it removes keys and passwords, writes one text file for each chat into the Beehaus data folder, and refreshes the index. A newer export replaces chats that went on, and an older one never replaces a newer chat.
+Read the chats from the ZIP file that you get from ChatGPT or claude.ai, from the unpacked folder, or from its `conversations.json`. It says what it found and asks. Then it removes keys and passwords, writes one text file for each chat into the Beehaus data folder, and refreshes the index. A newer export replaces chats that went on, and an older one never replaces a newer chat.
 
 - `file` (required): Path to the export ZIP, unpacked folder, or `conversations.json`.
 - `--yes`: Skip the confirmation prompt.
