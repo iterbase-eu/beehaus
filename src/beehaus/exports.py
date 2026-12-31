@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
@@ -26,6 +27,7 @@ IMPORT_LABELS = {"chatgpt": "ChatGPT", "claude-ai": "claude.ai"}
 MAX_JSON_BYTES = 1024 * 1024 * 1024
 MAX_CHATS = 200_000
 MAX_ITEM_CHARS = 128 * 1024 * 1024
+MAX_ZIP_BYTES = 4 * MAX_JSON_BYTES
 MAX_ZIP_ENTRIES = 100_000
 MAX_ZIP_RATIO = 500
 MAX_ZIP_RATIO_MIN_BYTES = 16 * 1024 * 1024
@@ -33,7 +35,7 @@ _CHUNK_BYTES = 1024 * 1024
 
 _CONV_RE = re.compile(r"^conversations(?:-[^/]*)?\.json$", re.IGNORECASE)
 _SEP_RE = re.compile(r"[ \t\r\n,]*")
-_CITE_RE = re.compile(r"\ue200[^\ue201]*\ue201|[\ue200-\ue206]")
+_CITE_RE = re.compile(r"\ue200[^\ue201]*\ue201|[\ue200-\ue206]|\x00")
 _FRAC_RE = re.compile(r"(\.\d{6})\d+")
 _MONTHS = ("January", "February", "March", "April", "May", "June",
            "July", "August", "September", "October", "November", "December")
@@ -44,7 +46,7 @@ class ExportError(ValueError):
 
 
 def _clean_str(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
+    return value.replace("\x00", "").strip() if isinstance(value, str) else ""
 
 
 def extract_imported_chat(stream: BinaryIO, path: Path) -> tuple[str, str]:
@@ -55,11 +57,15 @@ def extract_imported_chat(stream: BinaryIO, path: Path) -> tuple[str, str]:
     return _safe_utf8(_normalize_title(raw_title) or path.name), _safe_utf8(text)
 
 
+def _check_ratio(size: int, compressed: int) -> None:
+    if compressed > 0 and size > MAX_ZIP_RATIO_MIN_BYTES and size > compressed * MAX_ZIP_RATIO:
+        raise ExportError("Export archive looks like a ZIP bomb and was stopped.")
+
+
 def _check_size(size: int, compressed: int = 0) -> None:
     if size > MAX_JSON_BYTES:
         raise ExportError("Export JSON file exceeds the 1 GB size limit.")
-    if compressed > 0 and size > MAX_ZIP_RATIO_MIN_BYTES and size > compressed * MAX_ZIP_RATIO:
-        raise ExportError("Export archive looks like a ZIP bomb and was stopped.")
+    _check_ratio(size, compressed)
 
 
 def _zip_streams(source: Path) -> Iterator[tuple[BinaryIO, int]]:
@@ -78,6 +84,11 @@ def _zip_streams(source: Path) -> Iterator[tuple[BinaryIO, int]]:
                     selected.append(info)
             if not selected:
                 raise ExportError("No conversations.json file was found in this ZIP archive.")
+            # Many small entries count like one large one.
+            unpacked = sum(info.file_size for info in selected)
+            if unpacked > MAX_ZIP_BYTES:
+                raise ExportError("Export archive is larger than 4 GB when unpacked.")
+            _check_ratio(unpacked, sum(info.compress_size for info in selected))
             for info in sorted(selected, key=lambda item: (len(item.filename), item.filename.lower())):
                 _check_size(info.file_size, info.compress_size)
                 with archive.open(info, "r") as stream:
@@ -111,7 +122,7 @@ def _read_chunk(stream: BinaryIO, inc: Any, state: dict[str, Any], compressed: i
         return False
     try:
         raw = stream.read(_CHUNK_BYTES)
-    except (zipfile.BadZipFile, OSError, EOFError, ValueError) as err:
+    except (zipfile.BadZipFile, zlib.error, OSError, EOFError, ValueError) as err:
         raise ExportError("Export archive could not be read cleanly.") from err
     if not raw:
         state["eof"] = True
@@ -188,7 +199,9 @@ def _iso_time(value: Any) -> float | None:
 
 def _chatgpt_branch(mapping: dict[str, Any], current_node: Any) -> list[dict[str, Any]]:
     # Editing or regenerating creates sibling branches; current_node is the branch shown today.
-    leaf = current_node
+    # Without a known one the last entry counts, so that no chat is lost.
+    known = isinstance(current_node, str) and current_node in mapping
+    leaf = current_node if known else next(reversed(mapping), None)
     chain: list[dict[str, Any]] = []
     seen: set[str] = set()
     while isinstance(leaf, str) and leaf in mapping and leaf not in seen and len(chain) < 100_000:
@@ -237,13 +250,10 @@ def _parse_claude(chat: Any) -> tuple[str, str, float | None, list[tuple[str, st
     for msg in chat["chat_messages"]:
         if not isinstance(msg, dict) or msg.get("sender") not in ("human", "assistant"):
             continue
-        blocks = msg.get("content")
-        if isinstance(blocks, list) and blocks:
-            texts = [_clean_str(b.get("text")) for b in blocks
-                     if isinstance(b, dict) and b.get("type") in ("text", "voice_note")]
-            body = "\n".join(text for text in texts if text)
-        else:
-            body = _clean_str(msg.get("text"))
+        blocks = msg["content"] if isinstance(msg.get("content"), list) else []
+        texts = [_clean_str(b.get("text")) for b in blocks
+                 if isinstance(b, dict) and b.get("type") in ("text", "voice_note")]
+        body = "\n".join(text for text in texts if text) or _clean_str(msg.get("text"))
         if body:
             turns.append(("User" if msg["sender"] == "human" else "Assistant", body))
             ts = _iso_time(msg.get("created_at")) or _iso_time(msg.get("updated_at"))
@@ -316,8 +326,10 @@ def _private_dir(path: Path) -> Path:
 
 
 def _format_chat(kind: str, title: str, ts: float | None, turns: list[tuple[str, str]]) -> bytes:
-    fallback = next((body.splitlines()[0][:80] for speaker, body in turns if speaker == "User"), "")
-    clean_title = re.sub(r"\s+", " ", title or fallback).strip() or "Untitled chat"
+    if not title:
+        # Filter first and cut then, because half a password is not recognized any more.
+        title = next((redact_text(body).splitlines()[0][:80] for speaker, body in turns if speaker == "User"), "")
+    clean_title = re.sub(r"\s+", " ", title).strip() or "Untitled chat"
     date_text = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if ts else "unknown"
     lines = [f"Title: {clean_title}", f"Date: {date_text}", f"Source: {IMPORT_LABELS[kind]}", ""]
     for speaker, body in turns:
@@ -332,6 +344,8 @@ def _write_chat_file(dest_dir: Path, filename: str, payload: bytes, mtime: int |
     if st is not None:
         if not stat.S_ISREG(st.st_mode):
             raise ExportError(f"Refused to overwrite unsafe path: {target}")
+        if mtime is not None and int(st.st_mtime) > mtime:
+            return "unchanged"  # it comes from a newer export
         if target.read_bytes() == payload and (mtime is None or int(st.st_mtime) == mtime):
             return "unchanged"
     fd, tmp = tempfile.mkstemp(prefix=".chat.", dir=dest_dir)
@@ -434,6 +448,10 @@ def import_chats(file_path: str, *, yes: bool, prompt_yes_no: Any, short_path: A
         result = write_chats(file_path, ddir, kind=found["kind"])
     except ExportError as err:
         print(escape_text(str(err)), file=sys.stderr)
+        return 2
+    except OSError as err:
+        reason = escape_text(str(err.strerror or err))
+        print(f"The import stopped: {reason}. What was saved stays, and you can run it again.", file=sys.stderr)
         return 2
     cfg = _register_source(cdir, ddir, result["kind"])
     parts = [f"Added {result['added']:,}", f"updated {result['updated']:,}", f"unchanged {result['unchanged']:,}"]

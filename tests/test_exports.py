@@ -875,5 +875,123 @@ class ExportsTest(unittest.TestCase):
         self.assertIn("mcp_imported_zircon", read_res["content"])
 
 
+    def _export(self, name: str, chats: list[dict]) -> Path:
+        target = self.base / name
+        target.write_text(json.dumps(chats), encoding="utf-8")
+        return target
+
+    def _saved(self, data: Path) -> str:
+        return "\n".join(p.read_text(encoding="utf-8") for p in sorted((data / "imports").glob("*/*.txt")))
+
+    def test_a_password_at_the_cut_of_a_made_title_is_filtered(self) -> None:
+        # A title is cut after 80 characters. Here the cut lies inside the password and inside the key.
+        for number, (secret, said) in enumerate((
+            ("SuperSecret", "Please connect to our production database with this: https://admin:SuperSecretPass99@db.internal/app"),
+            ("11223344", "Please connect to our tool, the key for the next time is this: ghp_" + "11223344556677889900AaBbCc"),
+        )):
+            with self.subTest(secret=secret):
+                data = self.base / f"cut{number}"
+                chat = _make_chatgpt_conv("c1", "", [("user", said, 1715000000.0)])
+                exports.write_chats(self._export("cut.json", [chat]), data)
+                self.assertIn("Title: Please connect to our", self._saved(data))
+                self.assertNotIn(secret, self._saved(data))
+
+    def test_a_zero_character_costs_nothing_and_hides_nothing(self) -> None:
+        said = "before\x00after password=Super\x00SecretPass99"
+        for number, chat in enumerate((
+            _make_chatgpt_conv("c1", "zero\x00 title", [("user", said, 1715000000.0)]),
+            _make_claude_conv("c1", "zero\x00 title", [{"sender": "human", "text": said}]),
+        )):
+            with self.subTest(number=number):
+                data = self.base / f"zero{number}"
+                exports.write_chats(self._export("zero.json", [chat]), data)
+                self.assertIn("Title: zero title", self._saved(data))
+                self.assertIn("beforeafter", self._saved(data))
+                self.assertNotIn("SecretPass99", self._saved(data))
+                self.assertNotIn("\x00", self._saved(data))
+
+    def test_an_older_export_never_replaces_a_newer_chat(self) -> None:
+        data = self.base / "older"
+        first, later = ("user", "one", 1715000000.0), ("assistant", "zebrafinch", 1716000000.0)
+        newer = self._export("newer.json", [_make_chatgpt_conv("c1", "t", [first, later])])
+        older = self._export("older.json", [_make_chatgpt_conv("c1", "t", [first])])
+        self.assertEqual(exports.write_chats(newer, data)["added"], 1)
+        self.assertEqual(exports.write_chats(older, data)["unchanged"], 1)
+        self.assertIn("zebrafinch", self._saved(data))
+
+    def test_many_small_entries_of_a_zip_bomb_count_together(self) -> None:
+        bomb = self.base / "small.zip"
+        with zipfile.ZipFile(bomb, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for number in range(8):
+                archive.writestr(f"conversations-{number}.json", b"[" + b" " * 3_000_000 + b"]")
+        with self.assertRaisesRegex(exports.ExportError, "ZIP bomb"):
+            exports.count_chats(bomb)
+        with mock.patch.object(exports, "MAX_ZIP_BYTES", 20_000_000):
+            with self.assertRaisesRegex(exports.ExportError, "4 GB"):
+                exports.count_chats(bomb)
+
+    def test_a_chat_without_a_known_end_goes_to_its_last_message(self) -> None:
+        for end in ("does-not-exist", None, 5, ["n1"]):
+            with self.subTest(end=end):
+                chat = _make_chatgpt_conv("c1", "t", [("user", "one", 1715000000.0), ("assistant", "two", 1715000001.0)])
+                chat["current_node"] = end
+                parsed = exports._parse_chatgpt(chat)
+                assert parsed is not None
+                self.assertEqual(parsed[3], [("User", "one"), ("Assistant", "two")])
+        self.assertEqual(exports._chatgpt_branch({}, None), [])
+
+    def test_claude_takes_the_plain_text_if_the_blocks_have_none(self) -> None:
+        messages = [
+            {"sender": "human", "content": [{"type": "thinking", "thinking": "hidden"}], "text": "from the text"},
+            {"sender": "assistant", "content": [{"type": "text", "text": ""}], "text": "this one too"},
+            {"sender": "human", "content": [{"type": "text", "text": "from the block"}], "text": "not this"},
+        ]
+        parsed = exports._parse_claude({"uuid": "c1", "name": "t", "chat_messages": messages})
+        assert parsed is not None
+        self.assertEqual([body for _who, body in parsed[3]], ["from the text", "this one too", "from the block"])
+
+    def test_a_damaged_zip_entry_ends_with_one_sentence(self) -> None:
+        broken = self.base / "broken.zip"
+        chat = _make_chatgpt_conv("c1", "t", [("user", "hello " * 200, 1715000000.0)])
+        with zipfile.ZipFile(broken, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("conversations.json", json.dumps([chat]))
+        raw = bytearray(broken.read_bytes())
+        raw[60:63] = bytes(byte ^ 0xFF for byte in raw[60:63])
+        broken.write_bytes(bytes(raw))
+        rc, _out, err = self._run_cli(["import", str(broken), "--yes"])
+        self.assertEqual((rc, len(err.strip().splitlines())), (2, 1), err)
+
+    def test_a_full_disk_ends_with_one_sentence_and_the_next_import_goes_on(self) -> None:
+        chats = [_make_chatgpt_conv(f"c{i}", "t", [("user", f"swallow {i}", 1715000000.0)]) for i in range(3)]
+        export, saved, write = self._export("full.json", chats), [], exports._write_chat_file
+
+        def full_after_one(*args: object) -> str:
+            if saved:
+                raise OSError(28, "No space left on device")
+            saved.append(args)
+            return write(*args)
+
+        with mock.patch.object(exports, "_write_chat_file", side_effect=full_after_one):
+            rc, _out, err = self._run_cli(["import", str(export), "--yes"])
+        self.assertEqual((rc, len(err.strip().splitlines())), (2, 1), err)
+        self.assertIn("No space left on device", err)
+        rc, out, err = self._run_cli(["import", str(export), "--yes"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Added 2, updated 0, unchanged 1", out)
+
+    def test_uninstall_removes_what_a_stopped_import_left_and_follows_no_link(self) -> None:
+        data = config.ensure_private_dir(self.base / "stopped")
+        (data / "imports" / "chatgpt").mkdir(parents=True)
+        (data / "imports" / "chatgpt" / ".chat.abc").write_bytes(b"Title: half")
+        self.assertEqual(cli._remove_beehaus_dir_files(data), (True, []))
+        data, outside = config.ensure_private_dir(self.base / "linked"), self.base / "outside"
+        outside.mkdir()
+        (outside / ".chat.keep").write_bytes(b"not ours")
+        (data / "imports").mkdir()
+        (data / "imports" / "chatgpt").symlink_to(outside)
+        self.assertEqual(cli._remove_beehaus_dir_files(data)[0], False)
+        self.assertTrue((outside / ".chat.keep").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

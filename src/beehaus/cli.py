@@ -219,8 +219,12 @@ def _remove_beehaus_dir_files(target: Path) -> tuple[bool, list[str]]:
             folder = imports_dir / kind
             for item in imported_files(target, folder):
                 item.unlink(missing_ok=True)
-            if not folder.is_symlink() and folder.is_dir() and not any(folder.iterdir()):
-                folder.rmdir()
+            if not folder.is_symlink() and folder.is_dir():
+                for item in folder.glob(".chat.*"):  # left by an import that was stopped
+                    if item.is_file() and not item.is_symlink():
+                        item.unlink(missing_ok=True)
+                if not any(folder.iterdir()):
+                    folder.rmdir()
         if not any(imports_dir.iterdir()):
             imports_dir.rmdir()
 
