@@ -1116,9 +1116,10 @@ def update_database(
                             prepared_chunks.append((safe_body, start_line, end_line, safe_heading))
                     time_lines = [line for line, _ in times]
                     for ordinal, (safe_body, start_line, end_line, safe_heading) in enumerate(prepared_chunks):
-                        # The date of its last message, so that "since" never misses a word. 0 means that nobody knows.
-                        pos = bisect_right(time_lines, end_line) - 1
-                        said_ns = times[pos][1] if pos >= 0 else 0 if is_transcript else None
+                        # The newest time in it, so that "since" never misses a word. 0 means that nobody knows.
+                        first = max(bisect_right(time_lines, start_line) - 1, 0)
+                        said = [when for _, when in times[first : bisect_right(time_lines, end_line)]]
+                        said_ns = max(said, default=0 if is_transcript else None)
                         chunk_id = db.execute(
                             "INSERT INTO chunks(document_id, ordinal, body, start_line, end_line, section_heading, said_ns) "
                             "VALUES(?,?,?,?,?,?,?)",

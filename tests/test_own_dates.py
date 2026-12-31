@@ -286,6 +286,15 @@ class WriterSaidNsTest(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["modified_time"], nov_iso)
 
+    def test_a_passage_has_the_newest_time_in_it_also_if_the_time_goes_back(self) -> None:
+        rows = [("2026-10-05T10:00:00Z", "first sparrow"), ("2026-10-05T09:30:00Z", "second wren")]
+        lines = [json.dumps({"type": "user", "timestamp": when, "message": {"content": text}}) for when, text in rows]
+        (self.chats / "back.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        writer.reindex(self.data, self.reg)
+        db = sqlite3.connect(self.data / "index.db")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT said_ns FROM chunks").fetchall(), [(ns("2026-10-05T10:00:00Z"),)])
+
     def test_a_strange_time_never_costs_the_chat(self) -> None:
         # The first one is the empty date of programs written in Go. SQLite has no number for the first three.
         strange = ("0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "2262-05-01T00:00:00Z", "1969-12-31T00:00:00Z", 5)
