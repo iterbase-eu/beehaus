@@ -556,21 +556,27 @@ class FirstBytes(io.RawIOBase):
 
 
 def _jsonl_lines(stream: BinaryIO) -> Iterator[str]:
-    """Yield the lines of a chat. A line above CHAT_LINE_MAX is left out and never held as a whole."""
+    """Yield the lines of a chat. A line above CHAT_LINE_MAX is left out and never held as a whole.
+
+    NUL characters in the first line mean a binary file. Later ones are damage, as after a power cut.
+    """
     head = stream.read(4)
     if head.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         yield from decode_text_bytes(head + stream.read(TRANSCRIPT_MAX_BYTES - len(head))).splitlines()
         return
     head = head[3:] if head.startswith(codecs.BOM_UTF8) else head
+    first = True
     while piece := head + stream.readline(CHAT_LINE_MAX + 1):
         head = b""
-        if b"\x00" in piece:
+        damaged = b"\x00" in piece
+        if damaged and first:
             raise BinaryFileError("file contains NUL characters")
+        first = False
         if len(piece) > CHAT_LINE_MAX and not piece.endswith(b"\n"):
             while piece and not piece.endswith(b"\n"):
                 piece = stream.readline(1024 * 1024)
             continue
-        for line in piece.splitlines():
+        for line in () if damaged else piece.splitlines():
             yield line.decode("utf-8", errors="replace")
 
 

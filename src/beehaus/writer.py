@@ -379,6 +379,17 @@ def lines_from_passages(
     return "".join(text).split("\n")[first : first + limit], last[0] + last[1].count("\n")
 
 
+def read_long_chats_again(db: sqlite3.Connection) -> None:
+    """Let the next refresh read long chats once more, because older versions read only their first 32 MB."""
+    if db.execute("SELECT 1 FROM meta WHERE key='whole_chats'").fetchone() is None:
+        db.execute(
+            "UPDATE documents SET extracted_sha256=NULL WHERE kind NOT IN ('doc', 'concept') "
+            "AND (size_bytes>? OR path LIKE '%.zst')",
+            (TRANSCRIPT_MAX_BYTES,),
+        )
+        db.execute("INSERT INTO meta VALUES ('whole_chats', '1')")
+
+
 def migrate(db: sqlite3.Connection) -> None:
     names = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
     for name, declaration in (
@@ -433,14 +444,7 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS source_status("
         "source_id TEXT PRIMARY KEY, status TEXT, checked_at TEXT, observed_files INTEGER, error_count INTEGER)"
     )
-    if db.execute("SELECT 1 FROM meta WHERE key='whole_chats'").fetchone() is None:
-        # Older versions read only the first 32 MB of a chat. Without this hash the next refresh reads it again.
-        db.execute(
-            "UPDATE documents SET extracted_sha256=NULL WHERE kind NOT IN ('doc', 'concept') "
-            "AND (size_bytes>? OR path LIKE '%.zst')",
-            (TRANSCRIPT_MAX_BYTES,),
-        )
-        db.execute("INSERT INTO meta VALUES ('whole_chats', '1')")
+    read_long_chats_again(db)
 
 
 def use_wal(db: sqlite3.Connection) -> None:

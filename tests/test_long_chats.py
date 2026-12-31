@@ -133,6 +133,17 @@ class LimitsTest(LongChatsCase):
                     extract.extract_from_binary_stream(io.BytesIO(data), self.chat, "claude")[1], "one\ncaf\u00e9 two"
                 )
 
+    def test_nul_characters_after_the_first_line_are_one_damaged_line(self) -> None:
+        zeros = b"\x00" * 5000
+        for damaged in (zeros, zeros + b"\n", said("lost")[:20] + zeros + said("lost")):
+            with self.subTest(damaged=damaged[:3], size=len(damaged)), mock.patch.object(extract, "CHAT_LINE_MAX", 3000):
+                stream = io.BytesIO(said("one swallow") + damaged + b"\n" + said("two zebrafinches"))
+                _, text = extract.extract_from_binary_stream(stream, self.chat, "claude")
+                self.assertEqual(text, "one swallow\ntwo zebrafinches")
+        self.chat.write_bytes(zeros + b"\n" + said("one swallow"))
+        self.refresh()
+        self.assertEqual(self.remembered()[str(self.chat)]["reason"], "binary-nul")
+
     def test_no_chat_is_left_out_because_of_its_size(self) -> None:
         self.limit(writer, "CHAT_MAX_BYTES", 10)
         self.add(said("one zebrafinch"))
