@@ -601,6 +601,7 @@ def validate_project_folder(
     beehaus_data_dir: Path | None = None,
     beehaus_config_dir: Path | None = None,
     require_exists: bool = True,
+    allow_import_kind: str | None = None,
 ) -> Path:
     raw = str(folder)
     if not raw or "\x00" in raw or has_unsafe_path_chars(raw):
@@ -619,9 +620,17 @@ def validate_project_folder(
         raise ValueError("refusing to index a folder that contains the home folder")
 
     resolved_data, _ = canonical_disk_path(beehaus_data_dir or data_dir())
+    is_allowed_import = False
+    if allow_import_kind in ("chatgpt", "claude-ai"):
+        expected_import = os.path.normpath(os.path.join(resolved_data, "imports", allow_import_kind))
+        is_allowed_import = same_path_identity(resolved, expected_import) and same_path_identity(
+            expanded, expected_import
+        )
     if is_same_or_parent_path(resolved, resolved_data) or is_same_or_parent_path(expanded, resolved_data):
         raise ValueError("refusing to index a folder that contains the Beehaus data folder")
-    if is_same_or_parent_path(resolved_data, resolved) or is_same_or_parent_path(resolved_data, expanded):
+    if not is_allowed_import and (
+        is_same_or_parent_path(resolved_data, resolved) or is_same_or_parent_path(resolved_data, expanded)
+    ):
         raise ValueError("refusing to index a folder inside the Beehaus data folder")
 
     resolved_cfg, _ = canonical_disk_path(beehaus_config_dir or config_dir())
@@ -692,6 +701,13 @@ def validate_source_root(
         return False, lstat_err, stored_root
 
     need_dir = require_exists and not source.get("transcript")
+    import_kind = (
+        source["kind"]
+        if source.get("transcript")
+        and source.get("kind") in ("chatgpt", "claude-ai")
+        and source.get("id") == f"{source['kind']}-chats"
+        else None
+    )
     try:
         validate_project_folder(
             stored_root,
@@ -699,6 +715,7 @@ def validate_source_root(
             beehaus_data_dir=beehaus_data_dir,
             beehaus_config_dir=beehaus_config_dir,
             require_exists=need_dir,
+            allow_import_kind=import_kind,
         )
     except ValueError:
         return False, "invalid-root", stored_root

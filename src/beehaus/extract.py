@@ -598,6 +598,10 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
     """
     if kind in ("doc", "concept"):
         return _safe_utf8(path.name), decode_text_bytes(stream.read(READ_DOCUMENT_MAX_BYTES))
+    if kind in ("chatgpt", "claude-ai"):
+        from .exports import extract_imported_chat
+
+        return extract_imported_chat(stream, path)
     if is_compressed(path):
         stream = io.BytesIO(zstd.decompress(stream, CHAT_UNPACKED_MAX))
     if kind == "gemini-cli":

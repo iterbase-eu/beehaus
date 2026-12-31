@@ -32,7 +32,7 @@ _DEFAULT_POLICY = policy
 _DEFAULT_COMPILE_REGISTRY = compile_registry
 _DEFAULT_COMPILE_FORGOTTEN = compile_forgotten
 
-TRANSCRIPT_KINDS = ("claude", "antigravity", "codex", "gemini-cli")
+TRANSCRIPT_KINDS = ("claude", "antigravity", "codex", "gemini-cli", "chatgpt", "claude-ai")
 
 # Boolean query parser (syntax="boolean"): supports AND, OR, NOT, parentheses, quoted phrases,
 # hyphen/dot compound identifiers, and >=3-char prefix "*".

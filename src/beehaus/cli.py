@@ -36,6 +36,7 @@ from .config import (
     save_config,
     validate_project_folder,
 )
+from .exports import IMPORT_KINDS, import_chats, imported_files
 from .guards import GuardError, read_guarded
 from .installed import remove_script_install, script_install
 from .mcp_server import run_stdio_server
@@ -211,6 +212,17 @@ def _remove_beehaus_dir_files(target: Path) -> tuple[bool, list[str]]:
                 recall_dir.rmdir()
         except OSError:
             pass
+
+    imports_dir = target / "imports"
+    if not imports_dir.is_symlink() and imports_dir.is_dir():
+        for kind in IMPORT_KINDS:
+            folder = imports_dir / kind
+            for item in imported_files(target, folder):
+                item.unlink(missing_ok=True)
+            if not folder.is_symlink() and folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        if not any(imports_dir.iterdir()):
+            imports_dir.rmdir()
 
     marker = target / MARKER_FILENAME
     if not marker.is_symlink() and marker.is_file():
@@ -1057,10 +1069,39 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_import(args: argparse.Namespace) -> int:
+    """Import browser chats from a ChatGPT or claude.ai export ZIP, folder, or JSON file."""
+    return import_chats(
+        args.file,
+        yes=bool(args.yes),
+        prompt_yes_no=_prompt_yes_no,
+        short_path=_short_path,
+        escape_text=escape_terminal_text,
+    )
+
+
 def _cmd_forget(args: argparse.Namespace) -> int:
     """Exclude a path using its index spelling and report missing or unindexed targets."""
     ddir = data_dir()
+    imported = imported_files(ddir, args.path)
+    if imported and not getattr(args, "yes", False):
+        q = (
+            f"This imported chat belongs to Beehaus. Forgetting it will also delete {_short_path(imported[0])}. Proceed?"
+            if len(imported) == 1
+            else f"These {_how_many(len(imported), 'imported chat')} belong to Beehaus. Forgetting them will also delete their files. Proceed?"
+        )
+        if not _prompt_yes_no(q, default=False):
+            print("Forget cancelled.")
+            return 0
     detail = forget_path_detailed(ddir, args.path)
+    deleted = 0
+    for item in imported:
+        if not item.is_symlink() and item.is_file():
+            try:
+                item.unlink()
+                deleted += 1
+            except FileNotFoundError:
+                pass
     canonical = detail["forgotten"]
     exists = detail["exists"]
     paths = detail["paths"]
@@ -1072,6 +1113,8 @@ def _cmd_forget(args: argparse.Namespace) -> int:
         "count": len(paths),
         "wal_checkpoint_complete": detail["checkpoint_complete"],
     }
+    if deleted:
+        payload["deleted"] = deleted
     if detail.get("note"):
         payload["note"] = detail["note"]
         print(f"Note: {escape_terminal_text(str(detail['note']))}", file=sys.stderr)
@@ -1120,6 +1163,9 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
         plan.append(f"Remove recall hook entry from {hook_p}")
     if cdir.exists():
         plan.append(f"Remove config folder {escape_terminal_text(str(cdir))}")
+    imported_count = sum(len(imported_files(ddir, ddir / "imports" / k)) for k in IMPORT_KINDS) if ddir.exists() else 0
+    if imported_count:
+        plan.append(f"Remove {_how_many(imported_count, 'imported chat')} in {escape_terminal_text(str(ddir / 'imports'))}")
     if ddir.exists():
         plan.append(f"Remove data folder {escape_terminal_text(str(ddir))}")
     program = script_install()
@@ -1265,6 +1311,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("folder", help="Folder path to add.")
     p_add.set_defaults(func=_cmd_add)
 
+    p_import = sub.add_parser("import", help="Import old chats from a ChatGPT or claude.ai export.")
+    p_import.add_argument("file", help="Path to the export ZIP, unpacked folder, or conversations.json.")
+    p_import.add_argument("--yes", action="store_true", help="Skip the confirmation prompt.")
+    p_import.set_defaults(func=_cmd_import)
+
     p_remove = sub.add_parser("remove", help="Remove a configured project folder and refresh the index.")
     p_remove.add_argument("folder", help="Folder path to remove.")
     p_remove.set_defaults(func=_cmd_remove)
@@ -1302,6 +1353,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_forget = sub.add_parser("forget", help="Exclude a path from search and read immediately.")
     p_forget.add_argument("path", help="Path to forget.")
+    p_forget.add_argument("--yes", action="store_true", help="Skip confirmation when deleting an imported chat owned by Beehaus.")
     p_forget.set_defaults(func=_cmd_forget)
 
     p_unforget = sub.add_parser("unforget", help="Remove a path from the forgotten list.")

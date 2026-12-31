@@ -56,6 +56,13 @@ Remove a configured project folder from `config.json`, then rebuild and vacuum t
 
 - `folder` (required): Folder path to remove.
 
+### `beehaus import`
+
+Import old chats from a ChatGPT or claude.ai export (ZIP archive, unpacked folder, or `conversations.json`), strip secrets before writing one text file per chat under the Beehaus data folder, and refresh the index.
+
+- `file` (required): Path to the export ZIP, unpacked folder, or `conversations.json`.
+- `--yes`: Skip the confirmation prompt.
+
 ### `beehaus serve`
 
 Run the MCP server over stdio (JSON-RPC 2.0, one message per line). Takes no options.
@@ -99,9 +106,10 @@ Show indexed file and chunk counts by kind, skipped files (up to 20 items plus r
 
 ### `beehaus forget`
 
-Exclude a path from search and `read` immediately, and purge its text from `index.db`.
+Exclude a path from search and `read` immediately, and purge its text from `index.db`. For an imported chat owned by Beehaus, also delete the imported file after confirmation.
 
 - `path` (required): File or folder path to forget.
+- `--yes`: Skip the confirmation prompt when deleting an imported chat.
 
 ### `beehaus unforget`
 
@@ -187,6 +195,7 @@ Beehaus respects `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
   - `writer.lock`: exclusive lock used during index writes and uninstall.
   - `refresh.progress.json`, `refresh.spawn.lock`, `refresh.spawn.json`, `refresh.error.json`, `refresh.stderr.log`: background refresh state and last error.
   - `recall_state/` (mode `0700`): per-session `*.state` files (mode `0600`, pruned after 7 days).
+  - `imports/chatgpt/` and `imports/claude-ai/` (mode `0700`): imported browser chats as `*.txt` files (mode `0600`), owned by Beehaus and removed by `beehaus uninstall` or `beehaus forget`.
   - `.beehaus-marker` (mode `0600`): ownership marker.
 - **Program (only if `install.sh` installed it)**:
   - `$XDG_DATA_HOME/beehaus-app/<version>` (default `~/.local/share/beehaus-app/<version>`): the program.

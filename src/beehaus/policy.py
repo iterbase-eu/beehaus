@@ -588,6 +588,8 @@ _CHAT_ENDINGS = (".jsonl.zst", ".jsonl", ".json")
 
 def chat_endings(source: dict[str, Any]) -> tuple[str, ...]:
     """Return the endings that chats of this source have. Without a pattern it is .jsonl alone."""
+    if source.get("kind") in ("chatgpt", "claude-ai"):
+        return (".txt",)
     patterns = [pat.lower() for pat in source.get("include_patterns") or () if isinstance(pat, str)]
     named = (end for end in _CHAT_ENDINGS if any(pat.endswith(end) for pat in patterns))
     return tuple(dict.fromkeys((".jsonl", *named)))
