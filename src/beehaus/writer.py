@@ -31,7 +31,6 @@ from .extract import (
     LeftOutChat,
     ProcessingTimeout,
     READ_DOCUMENT_MAX_BYTES,
-    TRANSCRIPT_MAX_BYTES,
     extract,
     extract_from_binary_stream,
     file_time_limit,
@@ -170,7 +169,8 @@ def create_schema(db: sqlite3.Connection) -> None:
             body TEXT,
             start_line INTEGER,
             end_line INTEGER,
-            section_heading TEXT
+            section_heading TEXT,
+            said_ns INTEGER
         );
         {FTS_DDL};
         {DOCS_FTS_DDL};
@@ -380,17 +380,6 @@ def lines_from_passages(
     return "".join(text).split("\n")[first : first + limit], last[0] + last[1].count("\n")
 
 
-def read_long_chats_again(db: sqlite3.Connection) -> None:
-    """Let the next refresh read long chats once more, because older versions read only their first 32 MB."""
-    if db.execute("SELECT 1 FROM meta WHERE key='whole_chats'").fetchone() is None:
-        db.execute(
-            "UPDATE documents SET extracted_sha256=NULL WHERE kind IN ('claude', 'codex', 'antigravity', 'gemini-cli') "
-            "AND (size_bytes>? OR path LIKE '%.zst')",
-            (TRANSCRIPT_MAX_BYTES,),
-        )
-        db.execute("INSERT INTO meta VALUES ('whole_chats', '1')")
-
-
 def migrate(db: sqlite3.Connection) -> None:
     names = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
     for name, declaration in (
@@ -407,6 +396,7 @@ def migrate(db: sqlite3.Connection) -> None:
         ("start_line", "INTEGER"),
         ("end_line", "INTEGER"),
         ("section_heading", "TEXT"),
+        ("said_ns", "INTEGER"),
     ):
         if name not in chunk_cols:
             db.execute("ALTER TABLE chunks ADD COLUMN " + name + " " + declaration)
@@ -445,7 +435,6 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS source_status("
         "source_id TEXT PRIMARY KEY, status TEXT, checked_at TEXT, observed_files INTEGER, error_count INTEGER)"
     )
-    read_long_chats_again(db)
 
 
 def use_wal(db: sqlite3.Connection) -> None:
@@ -854,8 +843,10 @@ def update_database(
     existing = {
         row[1]: row
         for row in db.execute(
-            "SELECT id, path, source_id, kind, mtime_ns, size_bytes, dev, ino, sha256, "
-            "extracted_sha256, visibility, policy_version FROM documents"
+            "SELECT d.id, d.path, d.source_id, d.kind, d.mtime_ns, d.size_bytes, d.dev, d.ino, d.sha256, "
+            "d.extracted_sha256, d.visibility, d.policy_version, "
+            "(SELECT c.said_ns FROM chunks c WHERE d.kind NOT IN ('doc', 'concept') AND c.document_id=d.id AND c.ordinal=0) "
+            "FROM documents d"
         )
     }
     seen: set[str] = set()
@@ -979,8 +970,10 @@ def update_database(
                 same_signature = old is not None and tuple(old[4:8]) == current_sig
                 same_identity = old is not None and old[2] == source["id"] and old[3] == source["kind"]
                 same_policy = old is not None and old[11] == registry["policy_version"]
+                # A chat without dates was written by an older version, and that one may have cut it off.
+                has_dates = not is_transcript or (old is not None and old[12] is not None)
                 visibility = source.get("visibility", "private")
-                if (same_signature or waits) and same_identity and same_policy and old[9] is not None:
+                if (same_signature or waits) and same_identity and same_policy and old[9] is not None and has_dates:
                     if old[10] != visibility:
                         db.execute("UPDATE documents SET visibility=? WHERE id=?", (visibility, old[0]))
                         stats["metadata_updates"] += 1
@@ -1038,11 +1031,12 @@ def update_database(
                         else file_timeout_for(path, info.st_size)
                     )
                     t_file_start = time.monotonic()
+                    times: list[tuple[int, int]] = []
                     with file_time_limit(current_timeout):
                         first_bytes = FirstBytes(file, info.st_size)
                         stream = io.BufferedReader(first_bytes, 1024 * 1024)
                         if extract_fn is extract:
-                            raw_title, raw_text = extract_from_binary_stream(stream, path, source["kind"])
+                            raw_title, raw_text = extract_from_binary_stream(stream, path, source["kind"], times)
                         else:
                             raw_title, raw_text = extract_fn(path, source["kind"])
                         while stream.read(1024 * 1024):
@@ -1101,7 +1095,7 @@ def update_database(
                         (*values, key),
                     ).lastrowid
                     stats["added"] += 1
-                if not old or extracted != old[9] or not same_identity or not same_policy:
+                if not old or extracted != old[9] or not same_identity or not same_policy or not has_dates:
                     remove_chunks(db, document_id)
                     is_markdown = source["kind"] in ("doc", "concept") and key.lower().endswith(
                         (".md", ".mdx", ".markdown")
@@ -1120,11 +1114,15 @@ def update_database(
                             )
                             safe_headings.append(safe_heading)
                             prepared_chunks.append((safe_body, start_line, end_line, safe_heading))
+                    time_lines = [line for line, _ in times]
                     for ordinal, (safe_body, start_line, end_line, safe_heading) in enumerate(prepared_chunks):
+                        # The date of its last message, so that "since" never misses a word. 0 means that nobody knows.
+                        pos = bisect_right(time_lines, end_line) - 1
+                        said_ns = times[pos][1] if pos >= 0 else 0 if is_transcript else None
                         chunk_id = db.execute(
-                            "INSERT INTO chunks(document_id, ordinal, body, start_line, end_line, section_heading) "
-                            "VALUES(?,?,?,?,?,?)",
-                            (document_id, ordinal, safe_body, start_line, end_line, safe_heading),
+                            "INSERT INTO chunks(document_id, ordinal, body, start_line, end_line, section_heading, said_ns) "
+                            "VALUES(?,?,?,?,?,?,?)",
+                            (document_id, ordinal, safe_body, start_line, end_line, safe_heading, said_ns),
                         ).lastrowid
                         db.execute("INSERT INTO chunks_fts(rowid, body) VALUES(?,?)", (chunk_id, safe_body))
                     upsert_doc_fts(db, document_id, key, title, _join_headings(safe_headings))

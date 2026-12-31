@@ -569,11 +569,17 @@ def _doc_size_select(db: sqlite3.Connection) -> str:
     return ",d.size_bytes" if "size_bytes" in cols else ",NULL"
 
 
-def _chunk_extra_select(db: sqlite3.Connection) -> str:
+def _chunk_extra_select(db: sqlite3.Connection) -> tuple[str, bool]:
     cols = {row[1] for row in db.execute("PRAGMA table_info(chunks)")}
     lines = ",c.start_line,c.end_line" if ("start_line" in cols and "end_line" in cols) else ",NULL,NULL"
     heading = ",c.section_heading" if "section_heading" in cols else ",NULL"
-    return lines + heading
+    return lines + heading, "said_ns" in cols
+
+
+def _doc_where(where: list[str] | tuple[str, ...], where_args: list[Any] | tuple[Any, ...]) -> tuple[list[str], list[Any]]:
+    """The conditions about files. Only the last one can be about passages ("since"), and it is left out here."""
+    cut = -1 if where and "c.said_ns" in where[-1] else None
+    return list(where[:cut]), list(where_args[:cut])
 
 
 def _has_docs_fts(db: sqlite3.Connection) -> bool:
@@ -627,7 +633,13 @@ def _heavy_enough(
 # Row layout in search:
 # 0: path, 1: title, 2: snippet, 3: mtime_ns, 4: kind, 5: source_id, 6: sha256,
 # 7: visibility, 8: extracted_sha256, 9: size_bytes, 10: start_line, 11: end_line,
-# 12: section_heading, 13: rank, 14: body. On the last step 2 is the id of the passage until the hits are chosen.
+# 12: section_heading, 13: rank, 14: body, 15: said_ns. Those from 10 on belong to the passage, the others to the file.
+# On the last step 2 is the id of the passage until the hits are chosen.
+
+
+def _when(row: tuple[Any, ...]) -> int:
+    """When the passage was said. For documents, or if nobody knows, when the file was changed last."""
+    return row[15] or row[3]
 
 
 def _collect(
@@ -672,15 +684,16 @@ def _collect(
             shas = [row[6] for row in unique if row[6]]
             if shas:
                 size_col = _doc_size_select(conn)
+                d_where, d_args = _doc_where(where, where_args)
                 query = (
                     "SELECT d.path,d.title,d.mtime_ns,d.kind,d.source_id,d.sha256,"
                     "d.visibility,d.extracted_sha256"
                     + size_col
                     + " FROM documents d WHERE d.sha256 IN (%s)" % ",".join("?" * len(shas))
                 )
-                if where:
-                    query += " AND " + " AND ".join(where)
-                for candidate in conn.execute(query, shas + list(where_args)):
+                if d_where:
+                    query += " AND " + " AND ".join(d_where)
+                for candidate in conn.execute(query, shas + d_args):
                     index = by_key.get(candidate[5])
                     if index is None:
                         continue
@@ -752,15 +765,16 @@ def _collect(
         shas = [sha for sha in doc_slots if isinstance(sha, str) and sha]
         if shas:
             size_col = _doc_size_select(conn)
+            d_where, d_args = _doc_where(where, where_args)
             query = (
                 "SELECT d.path,d.title,d.mtime_ns,d.kind,d.source_id,d.sha256,"
                 "d.visibility,d.extracted_sha256"
                 + size_col
                 + " FROM documents d WHERE d.sha256 IN (%s)" % ",".join("?" * len(shas))
             )
-            if where:
-                query += " AND " + " AND ".join(where)
-            for candidate in conn.execute(query, shas + list(where_args)):
+            if d_where:
+                query += " AND " + " AND ".join(d_where)
+            for candidate in conn.execute(query, shas + d_args):
                 slots = doc_slots.get(candidate[5])
                 if not slots:
                     continue
@@ -810,6 +824,7 @@ def _execute_recent(
     max_per_doc: int = 1,
     compiled: tuple[Any, ...] | None = None,
     forgotten_matcher: ForgottenMatcher | None = None,
+    date_expr: str = "d.mtime_ns",
 ) -> list[tuple[Any, ...]]:
     clauses = ["chunks_fts MATCH ?"]
     params: list[Any] = [expr]
@@ -822,10 +837,10 @@ def _execute_recent(
 
     if max_per_doc <= 1:
         base_sql = (
-            "SELECT d.id, d.path, d.sha256, d.extracted_sha256, d.mtime_ns, MIN(c.id) "
+            f"SELECT d.id, d.path, d.sha256, d.extracted_sha256, MAX({date_expr}) AS eff_ns, c.id "
             "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
             "JOIN documents d ON d.id=c.document_id "
-            f"WHERE {where_sql} GROUP BY d.id ORDER BY d.mtime_ns DESC"
+            f"WHERE {where_sql} GROUP BY d.id ORDER BY eff_ns DESC"
         )
         limit_cap = max(wanted * 4, 80)
 
@@ -884,10 +899,10 @@ def _execute_recent(
     has_lines = "start_line" in {row[1] for row in db.execute("PRAGMA table_info(chunks)")}
     line_cols = "c.start_line, c.end_line" if has_lines else "NULL, NULL"
     base_sql = (
-        f"SELECT d.id, d.path, d.sha256, d.extracted_sha256, d.mtime_ns, c.id, {line_cols} "
+        f"SELECT d.id, d.path, d.sha256, d.extracted_sha256, {date_expr} AS eff_ns, c.id, {line_cols} "
         "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
         "JOIN documents d ON d.id=c.document_id "
-        f"WHERE {where_sql} ORDER BY d.mtime_ns DESC, c.id ASC"
+        f"WHERE {where_sql} ORDER BY eff_ns DESC, c.id ASC"
     )
     limit_cap = max(wanted * max_per_doc * 4, 80)
 
@@ -975,6 +990,7 @@ def _metadata_bridge(
     max_per_doc: int = 1,
     compiled: tuple[Any, ...] | None = None,
     forgotten_matcher: ForgottenMatcher | None = None,
+    date_expr: str = "d.mtime_ns",
 ) -> list[tuple[Any, ...]]:
     if len(tokens) < 2 or not has_docs_fts:
         return []
@@ -991,14 +1007,15 @@ def _metadata_bridge(
         uniq.append(tok)
     if len(uniq) < 2 or len(uniq) > RELAX_MAX_CANDIDATES:
         return []
+    d_where, d_args = _doc_where(where, where_args)
     doc_sql = "SELECT d.id FROM docs_fts JOIN documents d ON d.id=docs_fts.rowid WHERE docs_fts MATCH ?"
-    if where:
-        doc_sql += " AND " + " AND ".join(where)
+    if d_where:
+        doc_sql += " AND " + " AND ".join(d_where)
     doc_hits: dict[str, set[int]] = {}
     hit_counts: dict[int, int] = {}
     for tok in uniq:
         try:
-            ids = {row[0] for row in db.execute(doc_sql, [_phrase(tok), *where_args])}
+            ids = {row[0] for row in db.execute(doc_sql, [_phrase(tok), *d_args])}
         except sqlite3.Error:
             return []
         doc_hits[tok] = ids
@@ -1034,6 +1051,7 @@ def _metadata_bridge(
                 max_per_doc=max_per_doc,
                 compiled=compiled,
                 forgotten_matcher=forgotten_matcher,
+                date_expr=date_expr,
             )
         placeholders = ",".join("?" * len(doc_ids))
         sql = (
@@ -1075,6 +1093,7 @@ def _metadata_bridge(
                     max_per_doc=max_per_doc,
                     compiled=compiled,
                     forgotten_matcher=forgotten_matcher,
+                    date_expr=date_expr,
                 )
             )
         else:
@@ -1136,7 +1155,7 @@ def _rerank(
     if ranking == "bm25":
         return unique[:wanted]
     if ranking == "recent":
-        return sorted(unique, key=lambda row: row[3], reverse=True)[:wanted]
+        return sorted(unique, key=_when, reverse=True)[:wanted]
     now_s = time.time()
     q_words = _norm_words(raw_query)
     if syntax == "boolean":
@@ -1155,7 +1174,7 @@ def _rerank(
             meta_boost = 1.15
         else:
             meta_boost = 1.0
-        age_days = max(0.0, (now_s - (row[3] / 1e9)) / 86400.0)
+        age_days = max(0.0, (now_s - (_when(row) / 1e9)) / 86400.0)
         return base * kind_boost * meta_boost / (1.0 + 0.15 * math.log1p(age_days / 7.0))
 
     return sorted(unique, key=score, reverse=True)[:wanted]
@@ -1256,24 +1275,31 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
         where.append("d.path LIKE ? ESCAPE '\\'")
         args.append("%." + ext.replace("%", "\\%").replace("_", "\\_"))
 
+    size_select = _doc_size_select(db)
+    extra_select, has_said = _chunk_extra_select(db)
+    date_expr = "coalesce(nullif(c.said_ns,0),d.mtime_ns)" if has_said else "d.mtime_ns"
+
     since_seconds = request.get("since_seconds")
     if since_seconds is None and request.get("since"):
         since_seconds = parse_duration(request.get("since"), "since")
     if since_seconds is not None:
         if isinstance(since_seconds, bool) or not isinstance(since_seconds, (int, float)) or not math.isfinite(since_seconds) or since_seconds <= 0:
             raise ValueError("since_seconds must be a positive finite number")
+        since_ns = int((time.time() - float(since_seconds)) * 1e9)
         where.append("d.mtime_ns>=?")
-        args.append(int((time.time() - float(since_seconds)) * 1e9))
+        args.append(since_ns)
+        if has_said:
+            where.append("(coalesce(c.said_ns,0)=0 OR c.said_ns>=?)")
+            args.append(since_ns)
 
-    size_select = _doc_size_select(db)
-    extra_select = _chunk_extra_select(db)
     hl_tok = secrets.token_hex(8)
     hl_open = f"BHHL{hl_tok}S"
     hl_close = f"BHHL{hl_tok}E"
     snippet = f"snippet(chunks_fts,0,'{hl_open}','{hl_close}','...',32)"
     select_prefix = (
         f"SELECT d.path,d.title,{snippet},d.mtime_ns,"
-        f"d.kind,d.source_id,d.sha256,d.visibility,d.extracted_sha256{size_select}{extra_select},chunks_fts.rank,c.body "
+        f"d.kind,d.source_id,d.sha256,d.visibility,d.extracted_sha256{size_select}{extra_select},chunks_fts.rank,c.body,"
+        f"{'c.said_ns' if has_said else 'NULL'} "
         "FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid "
         "JOIN documents d ON d.id=c.document_id"
     )
@@ -1303,6 +1329,7 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
                 max_per_doc=max_per_doc,
                 compiled=compiled,
                 forgotten_matcher=fmatcher,
+                date_expr=date_expr,
             )
         if step < LAST_STEP:
             rows: Iterable[tuple[Any, ...]] = db.execute(sql, [expr, *args[1:]])
@@ -1340,10 +1367,11 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
         return ranking == "recent" and bool(found)
 
     enough = add(0, query, run_expr(query)) or syntax == "boolean"
+    d_where, d_args = _doc_where(where, args[1:])
     if (
         not found
-        and where
-        and db.execute("SELECT 1 FROM documents d WHERE " + " AND ".join(where) + " LIMIT 1", args[1:]).fetchone()
+        and d_where
+        and db.execute("SELECT 1 FROM documents d WHERE " + " AND ".join(d_where) + " LIMIT 1", d_args).fetchone()
         is None
     ):
         return empty_envelope
@@ -1362,6 +1390,7 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
             max_per_doc=max_per_doc,
             compiled=compiled,
             forgotten_matcher=fmatcher,
+            date_expr=date_expr,
         )
         enough = add(0, query, bridged)
     if not enough:
@@ -1373,7 +1402,7 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
     results = []
     looks = [(token, _look(token)) for token in weight]
     for row in found:
-        mtime_s = row[3] / 1e9
+        mtime_s = _when(row) / 1e9
         mtime_iso = datetime.datetime.fromtimestamp(mtime_s, tz=datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         )

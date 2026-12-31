@@ -217,9 +217,9 @@ class ChatInUseTest(LongChatsCase):
         first = self.chat.read_bytes()
         real = extract.extract_from_binary_stream
 
-        def grow_first(stream: object, path: Path, kind: str) -> tuple[str, str]:
+        def grow_first(stream: object, path: Path, kind: str, times: object) -> tuple[str, str]:
             self.add(said("two zebrafinches"))
-            return real(stream, path, kind)
+            return real(stream, path, kind, times)
 
         with mock.patch.object(writer, "extract_from_binary_stream", side_effect=grow_first):
             self.refresh()
@@ -357,10 +357,9 @@ class ChatInUseTest(LongChatsCase):
         with mock.patch.object(writer, "extract_from_binary_stream", return_value=("a", "one swallow")):
             self.refresh()
         db = sqlite3.connect(self.data / "index.db")
-        db.execute("DELETE FROM meta WHERE key='whole_chats'")
+        db.execute("UPDATE chunks SET said_ns=NULL")
         db.commit()
         db.close()
-        self.limit(writer, "TRANSCRIPT_MAX_BYTES", 1000)
         with mock.patch.object(writer, "extract_from_binary_stream", side_effect=OSError):
             self.refresh()  # it did not work the first time
         self.assertFalse(self.finds("zebrafinches"))

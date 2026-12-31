@@ -950,6 +950,12 @@ class ExportsTest(unittest.TestCase):
         assert parsed is not None
         self.assertEqual([body for _who, body in parsed[3]], ["from the text", "this one too", "from the block"])
 
+    def test_every_form_of_a_time_counts_on_every_python(self) -> None:
+        noon = datetime.datetime(2025, 5, 1, 12, tzinfo=datetime.timezone.utc).timestamp()
+        for text in ("2025-05-01T12:00:00Z", "2025-05-01T12:00:00.5Z", "2025-05-01T12:00:00.12345Z"):
+            self.assertEqual(exports._iso_time(text), noon, text)
+        self.assertIsNone(exports._iso_time("0001-01-01T00:00:00Z"))
+
     def test_a_damaged_zip_entry_ends_with_one_sentence(self) -> None:
         broken = self.base / "broken.zip"
         chat = _make_chatgpt_conv("c1", "t", [("user", "hello " * 200, 1715000000.0)])

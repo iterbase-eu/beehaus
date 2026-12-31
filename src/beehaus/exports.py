@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
 from . import config
-from .extract import TRANSCRIPT_MAX_BYTES, _normalize_title, _safe_utf8, decode_text_bytes
+from .extract import TRANSCRIPT_MAX_BYTES, _normalize_title, _safe_utf8, decode_text_bytes, read_time_ns
 from .policy import compile_forgotten, is_forgotten, load_forgotten
 from .redact import redact_text
 from .writer import WriterBusyError, reindex
@@ -36,7 +36,6 @@ _CHUNK_BYTES = 1024 * 1024
 _CONV_RE = re.compile(r"^conversations(?:-[^/]*)?\.json$", re.IGNORECASE)
 _SEP_RE = re.compile(r"[ \t\r\n,]*")
 _CITE_RE = re.compile(r"\ue200[^\ue201]*\ue201|[\ue200-\ue206]|\x00")
-_FRAC_RE = re.compile(r"(\.\d{6})\d+")
 _MONTHS = ("January", "February", "March", "April", "May", "June",
            "July", "August", "September", "October", "November", "December")
 
@@ -189,12 +188,7 @@ def _unix_time(value: Any) -> float | None:
 
 
 def _iso_time(value: Any) -> float | None:
-    text = _FRAC_RE.sub(r"\1", _clean_str(value))
-    try:
-        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
-    except ValueError:
-        return None
-    return _unix_time((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp())
+    return _unix_time((read_time_ns(value) or 0) // 1_000_000_000)
 
 
 def _chatgpt_branch(mapping: dict[str, Any], current_node: Any) -> list[dict[str, Any]]:

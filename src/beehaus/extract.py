@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 from contextlib import contextmanager
+import datetime
 import hashlib
 import io
 import json
@@ -406,20 +407,42 @@ def _gemini_texts(message: dict[str, Any], kind: str) -> list[str]:
     return []
 
 
-def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
+_TIME = re.compile(
+    r"(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:[.,]\d+)?\s?(?:[Zz]|([+-]\d\d):?(\d\d))?", re.ASCII
+)
+
+
+def read_time_ns(value: Any) -> int | None:
+    """An ISO time in nanoseconds, exact to the second. None if it is none, or one that no chat can have."""
+    found = _TIME.fullmatch(value) if isinstance(value, str) else None
+    if found is None:
+        return None
+    day, clock, hours, minutes = found.groups()
+    try:
+        when = datetime.datetime.fromisoformat(f"{day}T{clock}{hours or '+00'}:{minutes or '00'}")
+    except ValueError:
+        return None
+    ns = int(when.timestamp()) * 1_000_000_000
+    return ns if 0 < ns < 2**63 else None  # SQLite has no number for the others
+
+
+def _extract_gemini_cli(records: Iterable[Any], name: str, times: list[tuple[int, int]] | None = None) -> tuple[str, str]:
     """Extract (title, text) from a Gemini CLI chat: one record with all messages, or one for each line.
 
     Everything that was said stays, also if it was rewound or removed later. Each message counts once,
     with its longest text: it grows while the model writes, and long ones are cut later.
     """
-    said: dict[str, tuple[str, list[str]]] = {}
+    said: dict[str, tuple[str, list[str], int | None]] = {}
     length = 0
     summary = ""
+    last_time: int | None = None
 
     def keep(message: Any, kind: Any = None) -> None:
-        nonlocal length
+        nonlocal length, last_time
         if not isinstance(message, dict):
             return
+        if times is not None and (parsed := read_time_ns(message.get("timestamp"))) is not None:
+            last_time = parsed
         kind = kind or message.get("type")
         if kind not in ("user", "gemini"):
             return
@@ -428,9 +451,10 @@ def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
             return
         identifier = message.get("id")
         key = identifier if isinstance(identifier, str) else f"without id {len(said)}"
-        more = sum(map(len, texts)) - sum(map(len, said.get(key, ("", []))[1]))
+        prev = said.get(key)
+        more = sum(map(len, texts)) - sum(map(len, prev[1] if prev else ()))
         if more > 0:
-            said[key] = (kind, texts)
+            said[key] = (kind, texts, prev[2] if prev and prev[2] is not None else last_time)
             length += more
 
     for record in records:
@@ -438,6 +462,8 @@ def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
             break
         if not isinstance(record, dict):
             continue
+        if times is not None and (parsed := read_time_ns(record.get("timestamp"))) is not None:
+            last_time = parsed
         patch, changed = record.get("$patch"), record.get("$set")
         if isinstance(patch, dict):
             updates = patch.get("updates")
@@ -454,10 +480,16 @@ def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
         for message in messages if isinstance(messages, list) else (data,):
             keep(message)
 
-    questions = (" ".join(text.strip() for text in texts) for kind, texts in said.values() if kind == "user")
+    if times is not None:
+        line_no = 1
+        for _, texts, when in said.values():
+            if when is not None:
+                times.append((line_no, when))
+            line_no += sum(1 + text.count("\n") for text in texts)
+    questions = (" ".join(text.strip() for text in texts) for kind, texts, _ in said.values() if kind == "user")
     first = next((text for text in questions if not text.startswith(("/", "?"))), "")
     title = _safe_utf8(_normalize_title(summary or first) or name)
-    return title, _safe_utf8("\n".join(text for _, texts in said.values() for text in texts))
+    return title, _safe_utf8("\n".join(text for _, texts, _ in said.values() for text in texts))
 
 
 def _load_json(raw: bytes) -> Any:
@@ -591,7 +623,7 @@ def _jsonl_records(stream: BinaryIO) -> Iterator[dict[str, Any]]:
             yield value
 
 
-def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple[str, str]:
+def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str, times: list[tuple[int, int]] | None = None) -> tuple[str, str]:
     """Extract (title, text) from an already-opened binary stream without reopening path.
 
     Raise LeftOutChat if the file is not to be searched at all.
@@ -607,10 +639,11 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
     if kind == "gemini-cli":
         lines = path.name.lower().endswith(".jsonl")
         records = _jsonl_records(stream) if lines else [_load_json(stream.read(TRANSCRIPT_MAX_BYTES))]
-        return _extract_gemini_cli(records, path.name)
+        return _extract_gemini_cli(records, path.name, times)
 
     pieces: list[str] = []
-    length = 0
+    length, line_no, last_time, raw_time, parsed_raw = 0, 1, None, None, None
+    time_key = "created_at" if kind == "antigravity" else "timestamp"
     claude_summary = ""
     codex_cwd = ""
     first_user_title = ""
@@ -618,13 +651,23 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
     agy_model_fallback = ""
 
     def keep(texts: list[str]) -> None:
-        nonlocal length
+        nonlocal length, line_no, last_time, parsed_raw
+        if times is not None:
+            if raw_time != parsed_raw:
+                parsed_raw = raw_time
+                if (parsed := read_time_ns(raw_time)) is not None:
+                    last_time = parsed
+            if last_time is not None:
+                times.append((line_no, last_time))
+            line_no += len(texts) + (texts[0].count("\n") if len(texts) == 1 else sum(p.count("\n") for p in texts))
         pieces.extend(texts)
         length += sum(map(len, texts))
 
     for value in _jsonl_records(stream):
         if length >= CHAT_TEXT_MAX:
             break
+        if times is not None and isinstance(cand := value.get(time_key), str) and cand:
+            raw_time = cand
         if kind == "codex":
             if value.get("type") == "session_meta":
                 payload = value.get("payload")
