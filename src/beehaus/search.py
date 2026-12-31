@@ -595,16 +595,15 @@ def _norm_words(text: str | None) -> set[str]:
     return set(re.findall(r"\w+", _plain(text or "")))
 
 
-def _spaced(plain: str) -> str:
-    """The words of a plain text as the index splits them, one space around each. So tool_helper is two."""
-    return f" {' '.join(_SPLIT_RE.findall(plain))} "
-
-
-def _forms(token: str) -> tuple[str, ...]:
-    """What to look for in a spaced text: the token and, as on step 4, the beginning of its other endings."""
+def _look(token: str) -> re.Pattern[str]:
+    """Finds a word in a plain text as the index does: tool_helper is two words, and as on step 4 other endings count."""
     base = _inflect_base(token)
-    word = _spaced(_plain(token))
-    return (word,) if base is None else (word, _spaced(_plain(base))[:-1])
+    parts = _SPLIT_RE.findall(_plain(base or token))
+    return re.compile(r"[\W_]+".join(parts) + (r"(?![^\W_])" if base is None else ""))
+
+
+def _has(plain: str, look: re.Pattern[str]) -> bool:
+    return any(not plain[hit.start() - 1 : hit.start()].isalnum() for hit in look.finditer(plain))
 
 
 def _heavy_enough(
@@ -612,16 +611,12 @@ def _heavy_enough(
 ) -> list[tuple[Any, ...]]:
     """The passages of the last step whose words weigh enough, the best ones first. A score counts as much
     as the passage has of the question. So two of its words beat one that stands there often."""
-    forms = [(_forms(token), value) for token, value in weight.items()]
+    looks = [(_look(token), value) for token, value in weight.items()]
     whole = sum(weight.values())
     heavy = []
     for row in rows:
         plain = _plain(row[14])
-        # Most passages end here: even with every word that may be in there, they are too light.
-        if 0 < sum(value for looks, value in forms if looks[-1].split()[0] in plain) < need:
-            continue
-        body = _spaced(plain)
-        found = sum(value for looks, value in forms if any(look in body for look in looks))
+        found = sum([value for look, value in looks if _has(plain, look)])
         # The index says that a word is there. If Python sees none, it reads this script differently.
         if found >= need or not found:
             heavy.append((*row[:13], row[13] * max(found, need) / whole, *row[14:]))
@@ -1375,7 +1370,7 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
                 break
 
     results = []
-    forms = [(token, _forms(token)) for token in weight]
+    looks = [(token, _look(token)) for token in weight]
     for row in found:
         mtime_s = row[3] / 1e9
         mtime_iso = datetime.datetime.fromtimestamp(mtime_s, tz=datetime.timezone.utc).strftime(
@@ -1403,8 +1398,8 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
             item["size_bytes"] = row[9]
         if isinstance(row[12], str) and row[12]:
             item["section_heading"] = row[12]
-        shown = _spaced(_plain(" ".join((row[14], item["heading"], row[1] or "", row[0])))) if weight else ""
-        missing = [token for token, looks in forms if not any(look in shown for look in looks)]
+        shown = _plain(" ".join((row[14], item["heading"], row[1] or "", row[0]))) if weight else ""
+        missing = [token for token, look in looks if not _has(shown, look)]
         if len(missing) > MISSING_MAX:  # in a long question the rarest ones say enough
             rarest = sorted(missing, key=weight.__getitem__, reverse=True)[:MISSING_MAX]
             missing = [token for token in missing if token in rarest]

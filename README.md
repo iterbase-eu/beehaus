@@ -131,7 +131,7 @@ Does that matter? In one week our own agents asked the private search that Beeha
 | --- | --- | --- |
 | Whole sentences | 87% | 97% |
 | An agent's words | 92% | 99% |
-| Whole sentences, about 2,200 chats in one index | 47% | 73% |
+| Whole sentences, about 2,200 chats in one index | 46% | 73% |
 | An agent's words, about 2,200 chats in one index | 47% | 80% |
 
 That's how far words get you, without an AI model. A plain search for any of the words does about as well in the same index. The stairs add an order and name the words that are missing, so your agent can tell a sure hit from a loose one. [tests/longmemeval.py](tests/longmemeval.py) repeats all of it on your computer.
@@ -207,7 +207,7 @@ Measured on 30 December 2026 on a Linux virtual machine, one processor core, Pyt
 | --- | --- |
 | First index of 794 chats, 674 MB | 7 seconds |
 | One search, the middle of 220 real ones | 17 ms |
-| 95 of 100 searches | under 23 ms |
+| 95 of 100 searches | under 19 ms |
 | A look at 5,000 unchanged files | 0.09 seconds |
 
 `python3 tests/bench.py` measures the last one on your computer, with invented files.
