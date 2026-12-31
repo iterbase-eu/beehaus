@@ -129,9 +129,9 @@ Does that matter? In one week our own agents asked the private search that Beeha
 
 | | first | among the first five |
 | --- | --- | --- |
-| Whole sentences | 86% | 97% |
+| Whole sentences | 87% | 97% |
 | An agent's words | 92% | 99% |
-| Whole sentences, about 2,200 chats in one index | 44% | 73% |
+| Whole sentences, about 2,200 chats in one index | 47% | 73% |
 | An agent's words, about 2,200 chats in one index | 47% | 80% |
 
 That's how far words get you, without an AI model. A plain search for any of the words does about as well in the same index. The stairs add an order and name the words that are missing, so your agent can tell a sure hit from a loose one. [tests/longmemeval.py](tests/longmemeval.py) repeats all of it on your computer.
