@@ -262,16 +262,18 @@ class SafetyClaimsTest(unittest.TestCase):
         self._assert_in_safety_doc(
             "Beehaus skips odd, oversized, or failing files without stopping a refresh or marking "
             "remembered skips incomplete: invalid UTF-8 filenames, names with `<`, `>`, control, "
-            "line-separator, or text-direction characters, documents over 5 MiB and chats over "
-            "512 MiB skipped by size before opening, binary files with NUL bytes, unreadable files, "
+            "line-separator, or text-direction characters, documents over 5 MiB "
+            "skipped by size before opening, binary files with NUL bytes, unreadable files, "
             "named pipes, sockets, broken chat JSON, damaged compressed chats, and files that exceed the "
             "per-file time limit of "
             "5 seconds plus 1 second per MB, capped at 120 seconds."
         )
         self._assert_in_safety_doc(
             "Timed-out, damaged, and binary NUL files are remembered by size, time, and inode until they "
-            "change, 24 hours pass, the Beehaus version changes, or a manual `beehaus refresh` runs, "
-            "and `status` lists up to 20 skipped files (with name and reason, plus the remaining "
+            "change, 24 hours pass, the Beehaus version changes, or a manual `beehaus refresh` runs. "
+            "A chat that needed more than one second, and a file that ran into a time limit of more than one "
+            "second, waits 20 times as long before a background refresh reads it again, also if it changed. "
+            "`status` lists up to 20 skipped files (with name and reason, plus the remaining "
             "count) wrapped as untrusted text."
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -918,25 +920,25 @@ class SafetyClaimsTest(unittest.TestCase):
     def test_claim_34_compressed_chats_are_unpacked_without_another_program_and_within_limits(self):
         self._assert_in_safety_doc(
             "Compressed Codex chats (`.jsonl.zst`) are unpacked in memory, by Beehaus itself or by Python's own "
-            "module from version 3.14 on. It never starts another program for that, stops after 32 MiB of text, and "
+            "module from version 3.14 on. It never starts another program for that, stops after 256 MiB, and "
             "refuses damaged data without reading past its end."
         )
-        self.assertEqual(extract.TRANSCRIPT_MAX_BYTES, 32 * 1024 * 1024)
-        # 300 blocks that each say "131,072 times the letter a": 1,500 bytes on the disk, 37 MiB of text.
+        self.assertEqual(extract.CHAT_UNPACKED_MAX, 256 * 1024 * 1024)
+        # 2,100 blocks that each say "131,072 times the letter a": 8,400 bytes on the disk, 262 MiB of text.
         block = 131072 << 3 | 1 << 1
-        blocks = [block.to_bytes(3, "little") + b"a"] * 299 + [(block | 1).to_bytes(3, "little") + b"a"]
+        blocks = [block.to_bytes(3, "little") + b"a"] * 2099 + [(block | 1).to_bytes(3, "little") + b"a"]
         packed = b"\x28\xb5\x2f\xfd\x00\x58" + b"".join(blocks)
         asked = []
         original = extract.zstd.decompress
         with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("started a program")), \
                 mock.patch.object(extract.zstd, "decompress", side_effect=lambda *args: asked.append(args[1]) or original(*args)):
             extract.extract_from_binary_stream(io.BytesIO(packed), Path("rollout-a.jsonl.zst"), "codex")
-            self.assertEqual(asked, [extract.TRANSCRIPT_MAX_BYTES])
-            self.assertEqual(len(original(io.BytesIO(packed), extract.TRANSCRIPT_MAX_BYTES)), 32 * 1024 * 1024)
+            self.assertEqual(asked, [extract.CHAT_UNPACKED_MAX])
+            self.assertEqual(len(original(io.BytesIO(packed), extract.CHAT_UNPACKED_MAX)), 256 * 1024 * 1024)
         for reader in (original, extract.zstd._decompress_python):
             for end in range(0, 60):
                 with self.subTest(reader=reader.__name__, end=end), self.assertRaises(extract.zstd.ZstdError):
-                    reader(io.BytesIO(packed[:end]), extract.TRANSCRIPT_MAX_BYTES)
+                    reader(io.BytesIO(packed[:end]), extract.CHAT_UNPACKED_MAX)
 
     def test_claim_35_retention_edit_preserves_bytes_and_refuses_unsafe_files(self):
         self._assert_in_safety_doc(
@@ -1177,6 +1179,24 @@ class InstallScriptClaimsTest(install_helper.InstallCase):
                 self.assertEqual(done.returncode, code, done.stderr)
                 self.assertNotIn("HOSTILE", done.stdout + done.stderr)
                 self.assertFalse(started.exists())
+
+    def test_claim_39_long_chats_are_read_to_the_end_and_served_from_the_index(self):
+        self._assert_in_safety_doc(
+            "A chat file of more than 32 MiB (4 MiB if it is compressed) is not read again for `read`. The lines "
+            "come from the index, only if the file is still the same one (device and inode) and not shorter than "
+            "when it was indexed, and secrets are removed from them once more."
+        )
+        self._assert_in_safety_doc(
+            "Chats have no size limit: Beehaus reads them until it has 32 million characters of what was said, or "
+            "until the time limit. Three limits stay for chats: a single line of more than 64 MiB is left out, a "
+            "compressed chat is unpacked up to 256 MiB, and a chat that is one JSON value or UTF-16 is read up "
+            "to 32 MiB."
+        )
+        mib = 1024 * 1024
+        self.assertEqual((extract.TRANSCRIPT_MAX_BYTES, extract.CHAT_UNPACKED_MAX), (32 * mib, 256 * mib))
+        self.assertEqual((extract.CHAT_LINE_MAX, extract.CHAT_TEXT_MAX), (64 * mib, 32_000_000))
+        self.assertEqual((writer.SLOW_SECONDS, writer.SLOW_WAIT), (1.0, 20.0))
+        # What these limits do is in tests/test_long_chats.py.
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import datetime
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -26,10 +27,11 @@ from .config import ensure_private_dir, has_symlink_component, has_unsafe_path_c
 from .extract import (
     BASE_FILE_TIMEOUT_SECONDS,
     BinaryFileError,
-    CHAT_MAX_BYTES,
+    FirstBytes,
     LeftOutChat,
     ProcessingTimeout,
     READ_DOCUMENT_MAX_BYTES,
+    TRANSCRIPT_MAX_BYTES,
     extract,
     extract_from_binary_stream,
     file_time_limit,
@@ -51,6 +53,8 @@ from .zstd import ZstdError
 
 REFRESH_FILE_TIMEOUT_SECONDS = BASE_FILE_TIMEOUT_SECONDS
 REMEMBERED_RETRY_SECONDS = 24.0 * 3600.0
+SLOW_SECONDS = 1.0  # a file that took longer waits SLOW_WAIT times as long before it is read again
+SLOW_WAIT = 20.0
 
 SKIPPED_EXCLUSION_REASONS = frozenset({
     "invalid-filename",
@@ -429,6 +433,14 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS source_status("
         "source_id TEXT PRIMARY KEY, status TEXT, checked_at TEXT, observed_files INTEGER, error_count INTEGER)"
     )
+    if db.execute("SELECT 1 FROM meta WHERE key='whole_chats'").fetchone() is None:
+        # Older versions read only the first 32 MB of a chat. Without this hash the next refresh reads it again.
+        db.execute(
+            "UPDATE documents SET extracted_sha256=NULL WHERE kind NOT IN ('doc', 'concept') "
+            "AND (size_bytes>? OR path LIKE '%.zst')",
+            (TRANSCRIPT_MAX_BYTES,),
+        )
+        db.execute("INSERT INTO meta VALUES ('whole_chats', '1')")
 
 
 def use_wal(db: sqlite3.Connection) -> None:
@@ -670,6 +682,13 @@ def signature(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_mtime_ns, info.st_size, info.st_dev, info.st_ino
 
 
+def _is_other_file(now: os.stat_result, before: os.stat_result, may_grow: bool) -> bool:
+    """Return True if a file changed while it was read. An agent may add lines to a chat meanwhile."""
+    if may_grow:
+        return (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) or now.st_size < before.st_size
+    return signature(now) != signature(before)
+
+
 def _write_progress(directory: Path, done: int) -> None:
     directory = ensure_private_dir(directory)
     progress_path = directory / "refresh.progress.json"
@@ -758,7 +777,7 @@ def _should_skip_remembered(
     if entry is None or (retry_remembered and entry.get("reason") != "empty-transcript"):
         return False
     if tuple(entry["sig"]) != current_sig:
-        return False
+        return entry.get("reason") == "file-timeout" and _still_waits(entry, now_epoch)
     if entry.get("version") != _beehaus.__version__:
         return False
     age = now_epoch - float(entry.get("recorded_at", 0.0))
@@ -767,6 +786,12 @@ def _should_skip_remembered(
     if entry.get("reason") == "file-timeout":
         return current_timeout <= float(entry.get("timeout", 0.0)) + 1e-6
     return entry.get("reason") in SETTLED_REASONS
+
+
+def _still_waits(entry: dict[str, Any], now_epoch: float) -> bool:
+    """Return True if a file took so long that it is not read again yet, although it changed."""
+    seconds, age = entry["timeout"], now_epoch - entry["recorded_at"]
+    return entry["version"] == _beehaus.__version__ and seconds > SLOW_SECONDS and 0 <= age < seconds * SLOW_WAIT
 
 
 def _make_remembered_entry(
@@ -788,12 +813,6 @@ def _make_remembered_entry(
 def _is_in_index(db: sqlite3.Connection, key: str | None, seen: set[str]) -> bool:
     """Return True if this refresh has seen the file and there is a chat in it."""
     return key in seen and db.execute("SELECT 1 FROM documents WHERE path=?", (key,)).fetchone() is not None
-
-
-def _file_exceeds_size_limit(size_bytes: int, is_transcript: bool) -> bool:
-    """Return True if a file exceeds the document or chat indexing size cap."""
-    limit = CHAT_MAX_BYTES if is_transcript else READ_DOCUMENT_MAX_BYTES
-    return size_bytes > limit
 
 
 def update_database(
@@ -911,7 +930,7 @@ def update_database(
                     return
                 current_sig = signature(linfo)
                 is_transcript = bool(source.get("transcript"))
-                if _file_exceeds_size_limit(linfo.st_size, is_transcript):
+                if not is_transcript and linfo.st_size > READ_DOCUMENT_MAX_BYTES:
                     exclusions.append(("file-too-large", safe_utf8_str(key)))
                     if old:
                         remove_chunks(db, old[0])
@@ -936,6 +955,10 @@ def update_database(
                     new_remembered[key] = cached_skip
                     exclusions.append((cached_skip["reason"], safe_utf8_str(key)))
                     return
+                waits = False
+                if cached_skip and cached_skip["reason"] == "slow-chat" and _still_waits(cached_skip, now_epoch):
+                    new_remembered[key] = cached_skip
+                    waits = not retry_remembered
                 resolved: Path | None = None
                 if not trusted_walk:
                     resolved = path.resolve(strict=True)
@@ -952,7 +975,7 @@ def update_database(
                 same_identity = old is not None and old[2] == source["id"] and old[3] == source["kind"]
                 same_policy = old is not None and old[11] == registry["policy_version"]
                 visibility = source.get("visibility", "private")
-                if same_signature and same_identity and same_policy and old[9] is not None:
+                if (same_signature or waits) and same_identity and same_policy and old[9] is not None:
                     if old[10] != visibility:
                         db.execute("UPDATE documents SET visibility=? WHERE id=?", (visibility, old[0]))
                         stats["metadata_updates"] += 1
@@ -978,8 +1001,8 @@ def update_database(
                         return
                     raise
 
-                with os.fdopen(fd, "rb") as stream:
-                    info = os.fstat(stream.fileno())
+                with os.fdopen(fd, "rb", buffering=0) as file:
+                    info = os.fstat(file.fileno())
                     if not stat.S_ISREG(info.st_mode):
                         exclusions.append(("special-file", safe_utf8_str(key)))
                         if old:
@@ -1011,16 +1034,19 @@ def update_database(
                     )
                     t_file_start = time.monotonic()
                     with file_time_limit(current_timeout):
-                        digest = _hash_binary_stream(stream)
-                        stream.seek(0)
+                        first_bytes = FirstBytes(file, info.st_size)
+                        stream = io.BufferedReader(first_bytes, 1024 * 1024)
                         if extract_fn is extract:
                             raw_title, raw_text = extract_from_binary_stream(stream, path, source["kind"])
                         else:
                             raw_title, raw_text = extract_fn(path, source["kind"])
+                        while stream.read(1024 * 1024):
+                            pass  # the hash is for all bytes, also if the text was complete before
+                        digest = first_bytes.sha256.hexdigest()
                         title = safe_utf8_str(redact_text(safe_utf8_str(raw_title)))
                         text = safe_utf8_str(redact_text(safe_utf8_str(raw_text)))
-                    end_finfo = os.fstat(stream.fileno())
-                    if signature(end_finfo) != signature(info):
+                    may_grow = is_transcript and key.lower().endswith(".jsonl")
+                    if _is_other_file(os.fstat(file.fileno()), info, may_grow):
                         raise OSError("source changed while extracting")
 
                 if source.get("transcript") and not text.strip():
@@ -1036,7 +1062,7 @@ def update_database(
                     return
                 extracted = hashlib.sha256(text.encode("utf8")).hexdigest()
                 post_lstat = os.lstat(path)
-                if stat.S_ISLNK(post_lstat.st_mode) or signature(post_lstat) != signature(info):
+                if stat.S_ISLNK(post_lstat.st_mode) or _is_other_file(post_lstat, info, may_grow):
                     raise OSError("source changed while extracting")
                 if resolved is not None and path.resolve(strict=True) != resolved:
                     raise OSError("source changed while extracting")
@@ -1100,6 +1126,10 @@ def update_database(
                     stats["replacements"] += 1
                 else:
                     upsert_doc_fts(db, document_id, key, title)
+                seconds = time.monotonic() - t_file_start
+                new_remembered.pop(key, None)
+                if is_transcript and seconds > SLOW_SECONDS:
+                    new_remembered[key] = _make_remembered_entry(current_sig, "slow-chat", seconds, now_epoch)
                 processed_total += 1
                 if progress_cb and processed_total % 25 == 0:
                     progress_cb(processed_total)

@@ -219,9 +219,9 @@ class CodexTest(ChatFormsCase):
                 guards.read_guarded(str(path), session=None, registry=cfg, db_dir=self.data, require_session=False)
         self.assertEqual(caught.exception.code, "UNREADABLE")
 
-    def test_only_the_first_32_mib_are_unpacked(self) -> None:
+    def test_only_the_first_256_mib_are_unpacked(self) -> None:
         path = Path("rollout-a1.jsonl.zst")
-        with mock.patch.object(extract, "TRANSCRIPT_MAX_BYTES", len(self.CHAT) - 5):
+        with mock.patch.object(extract, "CHAT_UNPACKED_MAX", len(self.CHAT) - 5):
             with tempfile.TemporaryFile() as stream:
                 stream.write(zst(self.CHAT))
                 stream.seek(0)
@@ -230,7 +230,7 @@ class CodexTest(ChatFormsCase):
         self.assertNotIn("SameSite", text)
 
     def test_a_compressed_chat_gets_the_time_of_the_largest_one(self) -> None:
-        largest = extract.file_timeout_for_size(extract.TRANSCRIPT_MAX_BYTES)
+        largest = extract.file_timeout_for_size(extract.CHAT_UNPACKED_MAX)
         self.assertEqual(extract.file_timeout_for(Path("rollout-a.jsonl.zst"), 1000), largest)
         self.assertEqual(extract.file_timeout_for(Path("rollout-a.jsonl"), 1000), extract.file_timeout_for_size(1000))
 

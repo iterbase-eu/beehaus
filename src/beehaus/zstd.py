@@ -111,7 +111,8 @@ def _decompress_python(stream: BinaryIO, max_bytes: int) -> bytes:
             _decode_frame(read, out, max_bytes)
         else:
             raise ZstdError("This is not Zstandard data.")
-    return bytes(out[: max(0, max_bytes)])
+    del out[max(0, max_bytes) :]
+    return bytes(out)
 
 
 def _read_up_to(stream: BinaryIO, size: int) -> bytes:

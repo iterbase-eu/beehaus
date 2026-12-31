@@ -221,7 +221,7 @@ class RegexLimitsAndTerminalEscapeTest(unittest.TestCase):
                 self.assertEqual(s_ver["indexed"], 1)
 
     def test_timeout_cap_120s_oversized_skipped_before_open_and_nul_remembered(self) -> None:
-        """Timeout caps at 120s, oversized files skip before open, and NUL is remembered."""
+        """Timeout caps at 120s, oversized documents skip before open, and NUL is remembered."""
         self.assertAlmostEqual(extract.file_timeout_for_size(0), 5.0)
         self.assertAlmostEqual(extract.file_timeout_for_size(30 * 1024 * 1024), 35.0)
         self.assertAlmostEqual(extract.file_timeout_for_size(200 * 1024 * 1024), 120.0)
@@ -240,7 +240,7 @@ class RegexLimitsAndTerminalEscapeTest(unittest.TestCase):
             nul_doc.write_bytes(b"hello\x00world\n")
             big_chat = chats / "huge_chat.jsonl"
             with big_chat.open("wb") as fh:
-                fh.truncate(extract.CHAT_MAX_BYTES + 1)
+                fh.truncate(512 * 1024 * 1024 + 1)
 
             reg = config.default_config([
                 {"id": "docs", "root": str(docs), "kind": "doc", "visibility": "local"},
@@ -261,12 +261,12 @@ class RegexLimitsAndTerminalEscapeTest(unittest.TestCase):
                 s1 = writer.reindex(db_dir, reg)
             self.assertEqual(s1["indexed"], 1)
             self.assertNotIn(big_doc.name, opened)
-            self.assertNotIn(big_chat.name, opened)
+            self.assertEqual(opened.count(big_chat.name), 1)  # no chat is left out because of its size
             self.assertEqual(opened.count(nul_doc.name), 1)
             st = search.internal_status(db_dir / "index.db", reg)
             by_name = {item["name"]: item["reason"] for item in st["skipped_items"]}
             self.assertEqual(by_name.get(big_doc.name), "file-too-large")
-            self.assertEqual(by_name.get(big_chat.name), "file-too-large")
+            self.assertEqual(by_name.get(big_chat.name), "binary-nul")
             self.assertEqual(by_name.get(nul_doc.name), "binary-nul")
             opened.clear()
             with mock.patch("os.open", side_effect=spy_open):

@@ -89,7 +89,7 @@ Read a line window from an indexed file through the file, policy, hash, and secr
 - `path` (required): Absolute path of the indexed file.
 - `--offset N`: 1-based first line number (default `1`).
 - `--limit-lines N`: Maximum lines to return (default `200`, max `2000`).
-- `--json`: Print raw JSON output. If a chat grew after it was indexed, it also says `appended: true`.
+- `--json`: Print raw JSON output. If a chat grew after it was indexed, it also says `appended: true`. A chat file of more than 32 MiB (4 MiB if it is compressed) is shown as it was at the last refresh, without the new lines.
 
 ### `beehaus status`
 

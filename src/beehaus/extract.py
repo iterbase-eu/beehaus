@@ -39,7 +39,6 @@ class ProcessingTimeout(BaseException):
 BASE_FILE_TIMEOUT_SECONDS = 5.0
 FILE_TIMEOUT_SECONDS_PER_MB = 1.0
 MAX_FILE_TIMEOUT_SECONDS = 120.0
-CHAT_MAX_BYTES = 512 * 1024 * 1024
 
 
 def file_timeout_for_size(
@@ -62,9 +61,9 @@ def is_compressed(path: Path) -> bool:
 
 
 def file_timeout_for(path: Path, size_bytes: int | None) -> float:
-    """Return the time limit for a file. A compressed chat gets that of the largest chat, because its
+    """Return the time limit for a file. A compressed chat gets that of the largest one, because its
     size on the disk does not say how much text is in it."""
-    return file_timeout_for_size(TRANSCRIPT_MAX_BYTES if is_compressed(path) else size_bytes)
+    return file_timeout_for_size(CHAT_UNPACKED_MAX if is_compressed(path) else size_bytes)
 
 
 @contextmanager
@@ -184,7 +183,10 @@ _AGY_CANARY_LINE_RE = re.compile(
 )
 
 TITLE_MAX_CHARS = 120
-TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024
+TRANSCRIPT_MAX_BYTES = 32 * 1024 * 1024  # for a chat that is one JSON value or UTF-16, held in memory as a whole
+CHAT_UNPACKED_MAX = 256 * 1024 * 1024
+CHAT_LINE_MAX = 64 * 1024 * 1024
+CHAT_TEXT_MAX = 32_000_000  # characters that somebody said. Tool output does not count.
 READ_DOCUMENT_MAX_BYTES = 5 * 1024 * 1024
 READ_LINES_DEFAULT = 200
 READ_LINES_MAX = 2000
@@ -411,9 +413,11 @@ def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
     with its longest text: it grows while the model writes, and long ones are cut later.
     """
     said: dict[str, tuple[str, list[str]]] = {}
+    length = 0
     summary = ""
 
     def keep(message: Any, kind: Any = None) -> None:
+        nonlocal length
         if not isinstance(message, dict):
             return
         kind = kind or message.get("type")
@@ -424,10 +428,14 @@ def _extract_gemini_cli(records: Iterable[Any], name: str) -> tuple[str, str]:
             return
         identifier = message.get("id")
         key = identifier if isinstance(identifier, str) else f"without id {len(said)}"
-        if sum(map(len, texts)) > sum(map(len, said.get(key, ("", []))[1])):
+        more = sum(map(len, texts)) - sum(map(len, said.get(key, ("", []))[1]))
+        if more > 0:
             said[key] = (kind, texts)
+            length += more
 
     for record in records:
+        if length >= CHAT_TEXT_MAX:
+            break
         if not isinstance(record, dict):
             continue
         patch, changed = record.get("$patch"), record.get("$set")
@@ -528,83 +536,47 @@ def _codex_message(value: dict[str, Any]) -> list[str]:
     return [kept for kept in map(_codex_user_text, texts) if kept]
 
 
-class _PrefixBinaryStream(io.RawIOBase):
-    """Prepend already-peeked bytes onto a non-seekable binary stream."""
+class FirstBytes(io.RawIOBase):
+    """The first size bytes of an unbuffered file, hashed while they are read. A chat may grow meanwhile."""
 
-    def __init__(self, prefix: bytes, stream: BinaryIO) -> None:
-        self._prefix = prefix
-        self._offset = 0
-        self._stream = stream
+    def __init__(self, file: Any, size: int) -> None:
+        self.sha256 = hashlib.sha256()
+        self._file = file
+        self._left = size
 
     def readable(self) -> bool:
         return True
 
-    def read(self, size: int = -1) -> bytes:
-        if self._offset < len(self._prefix):
-            if size is None or size < 0:
-                head = self._prefix[self._offset :]
-                self._offset = len(self._prefix)
-                return head + self._stream.read()
-            take = self._prefix[self._offset : self._offset + size]
-            self._offset += len(take)
-            if len(take) < size:
-                return take + self._stream.read(size - len(take))
-            return take
-        return self._stream.read() if (size is None or size < 0) else self._stream.read(size)
-
-    def readinto(self, b: Any) -> int:
-        data = self.read(len(b))
-        n = len(data)
-        b[:n] = data
-        return n
+    def readinto(self, buffer: Any) -> int:
+        view = memoryview(buffer)[: self._left]
+        count = self._file.readinto(view) or 0
+        self.sha256.update(view[:count])
+        self._left -= count
+        return count
 
 
-def _iter_decoded_jsonl_lines(stream: BinaryIO) -> Iterator[str]:
+def _jsonl_lines(stream: BinaryIO) -> Iterator[str]:
+    """Yield the lines of a chat. A line above CHAT_LINE_MAX is left out and never held as a whole."""
     head = stream.read(4)
-    if not head:
+    if head.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        yield from decode_text_bytes(head + stream.read(TRANSCRIPT_MAX_BYTES - len(head))).splitlines()
         return
-    if (
-        head.startswith(codecs.BOM_UTF32_LE)
-        or head.startswith(codecs.BOM_UTF32_BE)
-        or head.startswith(codecs.BOM_UTF16_LE)
-        or head.startswith(codecs.BOM_UTF16_BE)
-    ):
-        rest = stream.read(max(0, TRANSCRIPT_MAX_BYTES - len(head)))
-        decoded = decode_text_bytes(head + rest)
-        for line in decoded.splitlines(keepends=True):
-            yield line
-        return
-
-    enc = "utf-8-sig" if head.startswith(codecs.BOM_UTF8) else "utf-8"
-    if stream.seekable():
-        stream.seek(0)
-        text_stream = io.TextIOWrapper(stream, encoding=enc, errors="replace", newline="")
-        try:
-            for line in text_stream:
-                if "\x00" in line:
-                    raise BinaryFileError("file contains NUL characters")
-                yield line
-        finally:
-            text_stream.detach()
-    else:
-        buf = io.BufferedReader(_PrefixBinaryStream(head, stream))
-        text_stream = io.TextIOWrapper(buf, encoding=enc, errors="replace", newline="")
-        try:
-            for line in text_stream:
-                if "\x00" in line:
-                    raise BinaryFileError("file contains NUL characters")
-                yield line
-        finally:
-            text_stream.detach()
+    head = head[3:] if head.startswith(codecs.BOM_UTF8) else head
+    while piece := head + stream.readline(CHAT_LINE_MAX + 1):
+        head = b""
+        if b"\x00" in piece:
+            raise BinaryFileError("file contains NUL characters")
+        if len(piece) > CHAT_LINE_MAX and not piece.endswith(b"\n"):
+            while piece and not piece.endswith(b"\n"):
+                piece = stream.readline(1024 * 1024)
+            continue
+        for line in piece.splitlines():
+            yield line.decode("utf-8", errors="replace")
 
 
 def _jsonl_records(stream: BinaryIO) -> Iterator[dict[str, Any]]:
-    """Yield the JSON objects of a chat line by line, up to the size limit. Damaged lines are left out."""
-    used = 0
-    for line in _iter_decoded_jsonl_lines(stream):
-        used += len(line.encode("utf8", errors="replace"))
-        if used > TRANSCRIPT_MAX_BYTES:
-            break
+    """Yield the JSON objects of a chat line by line. Damaged lines are left out."""
+    for line in _jsonl_lines(stream):
         try:
             value = json.loads(line)
         except (ValueError, RecursionError):
@@ -621,20 +593,28 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
     if kind in ("doc", "concept"):
         return _safe_utf8(path.name), decode_text_bytes(stream.read(READ_DOCUMENT_MAX_BYTES))
     if is_compressed(path):
-        stream = io.BytesIO(zstd.decompress(stream, TRANSCRIPT_MAX_BYTES))
+        stream = io.BytesIO(zstd.decompress(stream, CHAT_UNPACKED_MAX))
     if kind == "gemini-cli":
         lines = path.name.lower().endswith(".jsonl")
         records = _jsonl_records(stream) if lines else [_load_json(stream.read(TRANSCRIPT_MAX_BYTES))]
         return _extract_gemini_cli(records, path.name)
 
     pieces: list[str] = []
+    length = 0
     claude_summary = ""
     codex_cwd = ""
     first_user_title = ""
     agy_sys_brief = ""
     agy_model_fallback = ""
 
+    def keep(texts: list[str]) -> None:
+        nonlocal length
+        pieces.extend(texts)
+        length += sum(map(len, texts))
+
     for value in _jsonl_records(stream):
+        if length >= CHAT_TEXT_MAX:
+            break
         if kind == "codex":
             if value.get("type") == "session_meta":
                 payload = value.get("payload")
@@ -649,7 +629,7 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
                 if (cleaned := _strip_untrusted(raw)).strip()
             ]
             if kept:
-                pieces.extend(kept)
+                keep(kept)
                 payload = value.get("payload")
                 if not first_user_title and isinstance(payload, dict) and payload.get("role") == "user":
                     first_user_title = " ".join(p.strip() for p in kept)
@@ -687,7 +667,7 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
                 if cleaned.strip():
                     cleaned_texts.append(cleaned)
             if cleaned_texts:
-                pieces.extend(cleaned_texts)
+                keep(cleaned_texts)
                 if is_user and not first_user_title:
                     joined = "\n".join(cleaned_texts)
                     req_inner = _extract_agy_user_request(joined)
@@ -704,7 +684,7 @@ def extract_from_binary_stream(stream: BinaryIO, path: Path, kind: str) -> tuple
             cleaned for raw in raw_texts if (cleaned := _strip_untrusted(raw)).strip()
         ]
         if cleaned_texts:
-            pieces.extend(cleaned_texts)
+            keep(cleaned_texts)
             if kind == "claude" and value.get("type") == "user" and not first_user_title:
                 candidate = _claude_clean_title_candidate(cleaned_texts)
                 if candidate:
