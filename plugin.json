@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "beehaus",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Lets your coding agent search your old chats. Runs only on your computer, with no network code.",
   "author": {
     "name": "Beehaus",

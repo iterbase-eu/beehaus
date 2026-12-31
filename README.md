@@ -159,6 +159,8 @@ Inside a step, the best passage goes first. The score is BM25, the usual one for
 | it's a note and not a chat | × 1.15 |
 | it's from today, a week old, a month, half a year, a year | × 1.00, 0.91, 0.80, 0.67, 0.63 |
 
+For a chat, the day counts when the passage was said, not the last change of the file. In a chat that goes on for weeks, an old decision isn't one of today.
+
 On step 6 the score also counts how much of the question a passage has. With half of its weight, it gets half the score. So a passage with three of the words beats one that repeats a single word.
 
 If the same text is in several files, you get it once.

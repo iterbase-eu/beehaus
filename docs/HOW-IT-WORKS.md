@@ -19,6 +19,7 @@ The README explains [how it works](../README.md#how-it-works) and [the machine](
 ## The rest
 
 - `config.py`: settings, folders and their rights.
+- `exports.py`: reads the export files of ChatGPT and claude.ai and writes one text file for each chat. A real export of claude.ai also has the thinking in `text`, so that field counts only if a message has no `content`.
 - `register.py`: connects Claude Code and Codex, writes and removes the note in their standing orders and the recall hook, and undoes it.
 - `retention.py`: reads and updates how long Claude Code and Gemini CLI keep chats, preserving every other byte of their `settings.json`, and leaves the setting in place on uninstall.
 - `installed.py`: takes the program away again if `install.sh` put it there.
