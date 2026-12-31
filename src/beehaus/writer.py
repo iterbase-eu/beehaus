@@ -335,12 +335,44 @@ def chunk_text(
         out.append((body, start_line, end_line, heading))
         if end >= n:
             break
-        next_start = max(start + 1, end - overlap_chars)
-        nl_next = text.find("\n", next_start, max(next_start, end - 80))
-        if nl_next != -1 and nl_next + 1 < end:
-            next_start = nl_next + 1
-        start = next_start
+        start = end - _repeated(body, overlap_chars)
     return out
+
+
+def _repeated(body: str, overlap_chars: int = CHUNK_OVERLAP) -> int:
+    """Return how many characters at the end of a passage are also the beginning of the next one."""
+    start = max(1, len(body) - overlap_chars)
+    newline = body.find("\n", start, max(start, len(body) - 80))
+    return len(body) - (start if newline == -1 else newline + 1)
+
+
+def lines_from_passages(
+    db: sqlite3.Connection, document_id: int, offset: int, limit: int
+) -> tuple[list[str], int] | None:
+    """Return limit lines of an indexed text from line offset on, and how many lines the whole text has.
+
+    Only the passages with these lines are loaded. None means that the passages do not fit together.
+    Hold a transaction if somebody may write to the index meanwhile.
+    """
+    last = db.execute(
+        "SELECT start_line, body FROM chunks WHERE document_id=? ORDER BY ordinal DESC LIMIT 1", (document_id,)
+    ).fetchone()
+    # The last passage that starts before a line has the beginning of that line.
+    rows = db.execute(
+        "SELECT start_line, body FROM chunks WHERE document_id=? AND start_line<? AND ordinal>="
+        "(SELECT coalesce(max(ordinal), 0) FROM chunks WHERE document_id=? AND start_line<?) ORDER BY ordinal",
+        (document_id, offset + limit, document_id, offset),
+    ).fetchall()
+    if not rows:
+        return None
+    text = [rows[0][1]]
+    for (_, before), (_, body) in zip(rows, rows[1:]):
+        repeated = _repeated(before)
+        if not body.startswith(before[len(before) - repeated :]):
+            return None
+        text.append(body[repeated:])
+    first = offset - rows[0][0]
+    return "".join(text).split("\n")[first : first + limit], last[0] + last[1].count("\n")
 
 
 def migrate(db: sqlite3.Connection) -> None:

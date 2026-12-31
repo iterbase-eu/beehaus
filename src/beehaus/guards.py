@@ -24,20 +24,21 @@ from .config import (
 from .extract import (
     BASE_FILE_TIMEOUT_SECONDS,
     BinaryFileError,
-    CHAT_MAX_BYTES,
     LeftOutChat,
     ProcessingTimeout,
     READ_DOCUMENT_MAX_BYTES,
     READ_LINES_DEFAULT,
     READ_LINES_MAX,
+    TRANSCRIPT_MAX_BYTES,
     decode_text_bytes,
     extract_from_binary_stream,
     file_time_limit,
     file_timeout_for,
+    is_compressed,
 )
 from .policy import is_forgotten, load_forgotten, policy, with_forgotten
 from .redact import redact_text
-from .writer import connect, open_file_nofollow_under_root
+from .writer import connect, lines_from_passages, open_file_nofollow_under_root
 from .zstd import ZstdError
 
 READ_FILE_TIMEOUT_SECONDS = BASE_FILE_TIMEOUT_SECONDS
@@ -575,11 +576,16 @@ def read_guarded(
                     "FILE_TOO_LARGE",
                     f"file exceeds the {READ_DOCUMENT_MAX_BYTES} byte limit",
                 )
-            if verdict_kind not in ("doc", "concept", None) and st.st_size > CHAT_MAX_BYTES:
-                raise GuardError(
-                    "FILE_TOO_LARGE",
-                    f"file exceeds the {CHAT_MAX_BYTES} byte limit",
-                )
+
+            safe_offset = offset if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 1 else 1
+            safe_limit = (
+                min(max(limit_lines, 1), READ_LINES_MAX)
+                if isinstance(limit_lines, int) and not isinstance(limit_lines, bool)
+                else READ_LINES_DEFAULT
+            )
+            # Taking the text out of a long chat again needs seconds. 4 MB of a compressed one are about 32 MB.
+            long_size = TRANSCRIPT_MAX_BYTES // 8 if is_compressed(Path(target)) else TRANSCRIPT_MAX_BYTES
+            passages = None
 
             db_file = Path(db_dir) / "index.db"
             if not db_file.exists():
@@ -587,29 +593,31 @@ def read_guarded(
 
             db = connect(db_file)
             try:
-                row = db.execute(
-                    "SELECT source_id, kind, sha256, extracted_sha256, size_bytes FROM documents WHERE path=?",
-                    (target,),
-                ).fetchone()
+                db.execute("BEGIN")
+                query = (
+                    "SELECT source_id, kind, sha256, extracted_sha256, size_bytes, dev, ino, id "
+                    "FROM documents WHERE path=?"
+                )
+                row = db.execute(query, (target,)).fetchone()
                 if row is None and real != target:
-                    row = db.execute(
-                        "SELECT source_id, kind, sha256, extracted_sha256, size_bytes FROM documents WHERE path=?",
-                        (real,),
-                    ).fetchone()
+                    row = db.execute(query, (real,)).fetchone()
+                is_long = row is not None and row[1] not in ("doc", "concept") and st.st_size > long_size
+                if is_long:
+                    passages = lines_from_passages(db, row[7], safe_offset, safe_limit)
             finally:
                 db.close()
 
             if row is None:
                 raise GuardError("NOT_INDEXED", "path is not present in the current index")
 
-            source_id, kind, idx_sha256, idx_extracted_sha256, idx_size = row
+            source_id, kind, idx_sha256, idx_extracted_sha256, idx_size, idx_dev, idx_ino, _ = row
             if verdict_req.get("source_id") != source_id or verdict_real.get("source_id") != source_id:
                 raise GuardError("POLICY_DENIED", "path source no longer matches the index")
 
             if require_session and ref is not None:
                 if ref.source_id != source_id:
                     raise GuardError("POLICY_DENIED", "path source changed since search")
-                if ref.content_sha256 != idx_sha256:
+                if ref.content_sha256 != idx_sha256 and not is_long:  # a long chat in use changes all the time
                     raise GuardError("CONTENT_CHANGED", "file changed in index since search; search again")
                 expected_sha = ref.content_sha256
             else:
@@ -626,7 +634,13 @@ def read_guarded(
                 else file_timeout_for(Path(target), st.st_size)
             )
             with file_time_limit(eff_timeout):
-                if is_transcript and isinstance(idx_size, int) and idx_size > 0 and st.st_size > idx_size:
+                if is_long:
+                    if passages is None or (st.st_dev, st.st_ino) != (idx_dev, idx_ino) or st.st_size < idx_size:
+                        raise GuardError("CONTENT_CHANGED", "file changed since it was indexed; search again")
+                    window, total_lines = passages
+                    window = redact_text("\n".join(window)).split("\n") if window else []
+                    appended = st.st_size > idx_size
+                elif is_transcript and isinstance(idx_size, int) and idx_size > 0 and st.st_size > idx_size:
                     obs_sha, obs_bytes = _hash_stream_prefix(stream, idx_size)
                     if obs_bytes != idx_size or obs_sha != expected_sha:
                         raise GuardError("CONTENT_CHANGED", "file content differs from indexed hash; search again")
@@ -651,6 +665,10 @@ def read_guarded(
                     if obs_sha != expected_sha:
                         raise GuardError("CONTENT_CHANGED", "file content differs from indexed hash; search again")
                     redacted = redact_text(decode_text_bytes(raw_bytes))
+                if not is_long:
+                    all_lines = redacted.split("\n")
+                    window = all_lines[safe_offset - 1 : safe_offset - 1 + safe_limit]
+                    total_lines = len(all_lines)
 
             # Post-read identity check (guards against symlink/file swap during read)
             try:
@@ -662,22 +680,14 @@ def read_guarded(
             if (post_lstat.st_dev, post_lstat.st_ino) != (st.st_dev, st.st_ino) or os.path.realpath(target) != real:
                 raise GuardError("FILE_CHANGED", "file identity changed during read")
 
-            safe_offset = offset if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 1 else 1
-            safe_limit = (
-                min(max(limit_lines, 1), READ_LINES_MAX)
-                if isinstance(limit_lines, int) and not isinstance(limit_lines, bool)
-                else READ_LINES_DEFAULT
-            )
-            all_lines = redacted.split("\n")
-            window = all_lines[safe_offset - 1 : safe_offset - 1 + safe_limit]
             return {
                 "path": target,
                 "kind": kind,
                 "offset": safe_offset,
                 "limit_lines": safe_limit,
                 "returned_lines": len(window),
-                "total_lines": len(all_lines),
-                "has_more": (safe_offset - 1 + len(window)) < len(all_lines),
+                "total_lines": total_lines,
+                "has_more": (safe_offset - 1 + len(window)) < total_lines,
                 "content": "\n".join(window),
                 "content_kind": "normalized_conversation" if is_transcript else "document",
                 "line_basis": "normalized_conversation" if is_transcript else "source_file",
