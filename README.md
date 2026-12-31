@@ -57,6 +57,18 @@ Claude Code in the terminal and Gemini CLI delete a chat after 30 days. Then nob
 
 The number stays when you uninstall Beehaus. With a smaller one, the agent would delete your old chats at its next start.
 
+### Chats from the browser
+
+Many decisions are made in the browser and not in an agent. ChatGPT and claude.ai send you all your chats as a ZIP file if you ask for it in their settings. Give that file to Beehaus:
+
+```sh
+beehaus import ~/Downloads/my-export.zip
+```
+
+It says what it found, for example "ChatGPT, 1,204 chats from March 2023 to December 2026", and asks before it writes anything. Then it cuts out keys and passwords and saves what you and the assistant said, one text file for each chat, in its own folder. Pictures, uploaded files and the output of tools stay out.
+
+Do that again with a newer file whenever you like. New chats come in, longer ones replace the shorter ones, and an older file never takes anything away. `beehaus forget` asks and deletes such a chat too, and `uninstall` removes them all.
+
 ## The machine
 
 That was the story. This is how it's built. The rows below come from the program, run on three invented chats. We left some columns out and made the dates readable.
@@ -249,9 +261,10 @@ In the terminal it's `beehaus search "login problem"`. All commands are in [docs
 | Codex | `~/.codex/sessions` and `~/.codex/archived_sessions`, also the chats that Codex has compressed (`.jsonl.zst`) |
 | Antigravity | `~/.gemini/antigravity/brain` |
 | Gemini CLI | `~/.gemini/tmp/*/chats` |
+| ChatGPT and claude.ai | [the ZIP file with your chats](#chats-from-the-browser) that they send you |
 | Folders you pick | `.md` `.txt` `.rst` `.yaml` `.yml` `.json` `.toml` `.sh` |
 
-It only reads them and never changes those files. Source code isn't indexed, your agent can already read that.
+It only reads them and never changes those files. Source code isn't indexed, your agent can already read that. Folders with names like `node_modules`, `build` or `backup` are left out, because they mostly hold copies. If `build` or `backup` has notes, `beehaus add` and `status` say so, and you can add that folder too.
 
 Agents change how they save chats now and then. If yours has chats that Beehaus can't read, `beehaus status` says so.
 

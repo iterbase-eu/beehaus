@@ -58,7 +58,7 @@ Remove a configured project folder from `config.json`, then rebuild and vacuum t
 
 ### `beehaus import`
 
-Import old chats from a ChatGPT or claude.ai export (ZIP archive, unpacked folder, or `conversations.json`), strip secrets before writing one text file per chat under the Beehaus data folder, and refresh the index.
+Read the chats from the ZIP file that ChatGPT or claude.ai sends you, from the unpacked folder, or from its `conversations.json`. It says what it found and asks. Then it removes keys and passwords, writes one text file for each chat into the Beehaus data folder, and refreshes the index. A newer export replaces chats that went on, and an older one never replaces a newer chat.
 
 - `file` (required): Path to the export ZIP, unpacked folder, or `conversations.json`.
 - `--yes`: Skip the confirmation prompt.
@@ -141,12 +141,12 @@ Full-text search across indexed project documents and AI agent chats. Every retu
 | `limit` | integer | no | 1 to 50, default `10` | Maximum hits to return. |
 | `folder` | string | no | 1 to 512 chars | Absolute folder path filter. |
 | `ext` | string | no | 1 to 16 chars | File extension filter (for example `md`, `yaml`, `txt`). |
-| `since` | string | no | 1 to 16 chars | Lookback duration (for example `24h`, `7d`). |
+| `since` | string | no | 1 to 16 chars | Lookback duration (for example `24h`, `7d`). In a chat it counts when a passage was said. |
 | `chats` | string | no | `include`, `exclude`, `only` (default `include`) | Whether agent chats participate. |
 | `syntax` | string | no | `plain`, `boolean` (default `plain`) | Query syntax. |
 | `ranking` | string | no | `hybrid`, `bm25`, `recent` (default `hybrid`) | Result ranking mode. |
 
-Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title, the five rarest at most). `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
+Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title, the five rarest at most). For a chat, `modified_time` and `mtime` are the time when the end of the passage was said, for everything else the time when the file was changed. `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
 
 ### `read`
 
