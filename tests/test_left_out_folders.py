@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from beehaus import cli
+from beehaus import cli, config, extract, sources
 
 
 class NestedFoldersAndDataPruningTest(unittest.TestCase):
@@ -41,6 +41,7 @@ class NestedFoldersAndDataPruningTest(unittest.TestCase):
         }
 
     def tearDown(self) -> None:
+        tempfile.tempdir = None
         self._tmp.cleanup()
 
     def _run_cli(self, *argv: str) -> tuple[int, str, str]:
@@ -181,6 +182,151 @@ class NestedFoldersAndDataPruningTest(unittest.TestCase):
                 (str(notes_d / "top.md"), "folder-notes"),
             ],
         )
+
+    def test_reportable_names_readable_rules_and_limits(self) -> None:
+        notes = self.home / "notes_rules"
+        notes.mkdir()
+        (notes / "top.md").write_text("# Top\n", encoding="utf-8")
+
+        reportable = (
+            "history",
+            "scratch",
+            "backup",
+            "backups",
+            "data",
+            "worktrees",
+            "build",
+            "dist",
+            "target",
+            "vendor",
+            "tmp",
+        )
+        for name in reportable:
+            d = notes / name
+            d.mkdir()
+            (d / "note.md").write_text(f"# {name}\n", encoding="utf-8")
+
+        ignored = (
+            ".git",
+            "node_modules",
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".docker",
+            ".password-store",
+            ".cache",
+            ".venv",
+            "venv",
+            "__pycache__",
+            ".next",
+            ".nuxt",
+            ".codex-worktrees",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".tox",
+            "old.bak",
+            "copy.backup",
+            "_restic-snap",
+            ".tmp-dir",
+        )
+        for name in ignored:
+            d = notes / name
+            d.mkdir()
+            (d / "note.md").write_text("# ignored\n", encoding="utf-8")
+
+        # Empty, non-note extension, secret-shaped, oversized, symlink, and nested-denied folders are NOT reported
+        (notes / "w_empty" / "history").mkdir(parents=True)
+        (notes / "w_img" / "scratch").mkdir(parents=True)
+        (notes / "w_img" / "scratch" / "p.png").write_bytes(b"\x89PNG")
+        (notes / "w_sec" / "backup").mkdir(parents=True)
+        (notes / "w_sec" / "backup" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (notes / "w_sec" / "backup" / "auth.json").write_text("{}\n", encoding="utf-8")
+        (notes / "w_big" / "backups").mkdir(parents=True)
+        (notes / "w_big" / "backups" / "huge.md").write_bytes(b"a" * (extract.READ_DOCUMENT_MAX_BYTES + 1))
+        outside = self.home / "outside.md"
+        outside.write_text("# outside\n", encoding="utf-8")
+        (notes / "w_sym" / "tmp").mkdir(parents=True)
+        (notes / "w_sym" / "tmp" / "link.md").symlink_to(outside)
+        (notes / "w_git" / "vendor" / ".git").mkdir(parents=True)
+        (notes / "w_git" / "vendor" / ".git" / "a.md").write_text("# git\n", encoding="utf-8")
+
+        # Folder exceeding 2,000 non-matching entries before a nested note hits the entry cap
+        capped = notes / "w_cap" / "build"
+        (capped / "deep").mkdir(parents=True)
+        (capped / "deep" / "late.md").write_text("# late\n", encoding="utf-8")
+        for idx in range(sources.LEFT_OUT_ENTRY_LIMIT + 50):
+            (capped / f"obj_{idx:04d}.o").write_bytes(b"x")
+
+        code, out, err = self._run_cli("add", str(notes))
+        self.assertEqual(code, 0, err)
+        self.assertIn("Indexed 1 file(s).", out)
+        self.assertIn(
+            "Left out because of their names: backup, backups and 9 more. To read one: beehaus add ~/notes_rules/backup",
+            out,
+        )
+        _, st_raw, _ = self._run_cli("status", "--json")
+        st = json.loads(st_raw)
+        self.assertEqual(st["warnings"], [])
+        self.assertEqual(st["folders"][0]["left_out"], sorted(reportable))
+
+        # Adding a readable note into a previously empty left-out folder is seen by status immediately
+        (notes / "w_empty" / "history" / "new.md").write_text("# new\n", encoding="utf-8")
+        _, st2_raw, _ = self._run_cli("status", "--json")
+        self.assertIn("w_empty/history", json.loads(st2_raw)["folders"][0]["left_out"])
+
+        # Forgetting a left-out folder hides it immediately
+        self.assertEqual(self._run_cli("forget", str(notes / "history"))[0], 0)
+        _, st3_raw, _ = self._run_cli("status", "--json")
+        self.assertNotIn("history", json.loads(st3_raw)["folders"][0]["left_out"])
+
+    def test_50_folder_cap_and_setup_show_and_status_text_and_refresh_does_not_probe(self) -> None:
+        notes = self.home / "many"
+        notes.mkdir()
+        (notes / "top.md").write_text("# Top\n", encoding="utf-8")
+        for idx in range(60):
+            d = notes / f"p{idx:02d}" / "history"
+            d.mkdir(parents=True)
+            (d / "n.md").write_text("# Note\n", encoding="utf-8")
+
+        code, out, err = self._run_cli("setup", "--yes", "--no-chats", "--add-folder", str(notes))
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "Left out because of their names: p00/history, p01/history and 48 more. To read one: beehaus add ~/many/p00/history",
+            out,
+        )
+
+        # status --json respects the 50-folder cap; plain status shows it quietly (not a warning)
+        _, st_txt, _ = self._run_cli("status")
+        self.assertIn("(left out: p00/history, p01/history and 48 more)", st_txt)
+        self.assertNotIn("Warning:", st_txt)
+        _, st_json, _ = self._run_cli("status", "--json")
+        self.assertEqual(len(json.loads(st_json)["folders"][0]["left_out"]), 50)
+
+        # setup --show names the already-read folder and its left-out summary without writing anything
+        cfg_file = self.home / ".config" / "beehaus" / "config.json"
+        before_cfg = cfg_file.read_bytes()
+        c_show, out_show, err_show = self._run_cli("setup", "--show")
+        self.assertEqual(c_show, 0, err_show)
+        self.assertIn("Folders already read:", out_show)
+        self.assertIn("~/many (left out: p00/history, p01/history and 48 more)", out_show)
+        self.assertIn("To read a left-out folder:", out_show)
+        self.assertTrue(out_show.strip().splitlines()[-1].endswith("setup --yes --chats CHATS"))
+        self.assertEqual(cfg_file.read_bytes(), before_cfg)
+
+        # refresh never calls left_out_folders
+        with mock.patch.object(sources, "left_out_folders", side_effect=AssertionError("refresh must not probe")):
+            c_ref, _, e_ref = self._run_cli("refresh")
+        self.assertEqual(c_ref, 0, e_ref)
+
+        # Spaces in path are shell-quoted in `To read one:`
+        spaced = self.home / "my notes"
+        (spaced / "history").mkdir(parents=True)
+        (spaced / "top.md").write_text("# Spaced\n", encoding="utf-8")
+        (spaced / "history" / "h.md").write_text("# H\n", encoding="utf-8")
+        c_sp, out_sp, e_sp = self._run_cli("add", str(spaced))
+        self.assertEqual(c_sp, 0, e_sp)
+        self.assertIn("Left out because of their names: history. To read one: beehaus add ~/'my notes/history'", out_sp)
 
 
 if __name__ == "__main__":

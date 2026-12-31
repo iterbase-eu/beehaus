@@ -48,7 +48,7 @@ Validate and add a project folder to `config.json`, then refresh the index.
 
 - `folder` (required): Folder path to add.
 
-Subfolders with one of these names are left out, because they mostly hold copies, downloads or the output of programs: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `.cache`, `tmp`, `.venv`, `venv`, `__pycache__`, `.next`, `.nuxt`, `.codex-worktrees`, `worktrees`, `.pytest_cache`, `.mypy_cache`, `.tox`, `scratch`, `history`, `backup`, `backups`, `data` (but not `docs/data`), and the private folders `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker` and `.password-store`. You can add names to `deny_segments` in `config.json`. The rule is not for the chats of your agents, where these are names of projects.
+Subfolders with one of these names are left out, because they mostly hold copies, downloads or the output of programs: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `.cache`, `tmp`, `.venv`, `venv`, `__pycache__`, `.next`, `.nuxt`, `.codex-worktrees`, `worktrees`, `.pytest_cache`, `.mypy_cache`, `.tox`, `scratch`, `history`, `backup`, `backups`, `data` (but not `docs/data`), and the private folders `.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker` and `.password-store`. When a left-out folder with an ordinary name (`history`, `scratch`, `backup`, `backups`, `data`, `worktrees`, `build`, `dist`, `target`, `vendor`, `tmp`) holds files Beehaus would read, `add`, `setup` and `status` say so and you can read it directly with `beehaus add <folder>`. You can add names to `deny_segments` in `config.json`. The rule is not for the chats of your agents, where these are names of projects.
 
 ### `beehaus remove`
 

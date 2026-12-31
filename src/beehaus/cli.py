@@ -41,7 +41,7 @@ from .guards import GuardError, read_guarded
 from .installed import remove_script_install, script_install
 from .mcp_server import run_stdio_server
 from .notices import unreadable_chats
-from .policy import forget_path, forget_path_detailed, unforget_path
+from .policy import forget_path, forget_path_detailed, unforget_path, with_forgotten
 from .recall import run_recall
 from .register import (
     AGENT_NOTE,
@@ -72,7 +72,7 @@ from .retention import (
     note_uninstall_retention,
 )
 from .search import internal_search, internal_status
-from .sources import discover_chat_sources, make_folder_source
+from .sources import discover_chat_sources, format_left_out_names, left_out_folders, make_folder_source
 from .writer import (
     REFRESH_STALE_SECONDS,
     WriterBusyError,
@@ -294,6 +294,23 @@ def _command_to_type() -> str:
     return shlex.quote(launcher)
 
 
+def _left_out_add_line(root: str, left_out: Sequence[str]) -> str:
+    cmd = beehaus_shell_command() if get_launcher_path() else "beehaus"
+    names = escape_terminal_text(format_left_out_names(left_out))
+    short = _short_path(os.path.join(root, left_out[0]))
+    arg = ("~/" + shlex.quote(short[2:]) if shlex.quote(short[2:]) != short[2:] else short) if short.startswith("~/") else shlex.quote(short)
+    return f"Left out because of their names: {names}. To read one: {cmd} add {arg}"
+
+
+def _print_left_out_for(db: sqlite3.Connection, cfg: dict[str, Any], ddir: Path, targets: Sequence[dict[str, Any]]) -> None:
+    if not targets:
+        return
+    lo_map = left_out_folders(db, with_forgotten(cfg, ddir), source_ids={s["id"] for s in targets})
+    for src in targets:
+        if lo_map.get(src["id"]):
+            print(_left_out_add_line(src["root"], lo_map[src["id"]]))
+
+
 def _print_indented_note() -> None:
     """Print AGENT_NOTE indented by two spaces."""
     for line in AGENT_NOTE.splitlines():
@@ -400,6 +417,22 @@ def _cmd_setup_show() -> int:
             )
     if missing:
         print(f"No chats found for: {', '.join(missing)}.")
+    doc_sources = [s for s in ((existing_cfg or {}).get("sources", [])) if isinstance(s, dict) and not s.get("transcript") and s.get("root")]
+    if doc_sources:
+        lo_map: dict[str, list[str]] = {}
+        db_file = data_dir() / "index.db"
+        if db_file.exists() and existing_cfg is not None:
+            try:
+                with closing(connect(db_file)) as db:
+                    lo_map = left_out_folders(db, with_forgotten(existing_cfg, db_file.parent))
+            except (ConfigError, OSError, sqlite3.Error):
+                pass
+        print("Folders already read:")
+        for src in doc_sources:
+            names = lo_map.get(str(src["id"]))
+            print(f"  {_short_path(str(src['root']))}" + (f" (left out: {escape_terminal_text(format_left_out_names(names))})" if names else ""))
+        if any(lo_map.get(str(s["id"])) for s in doc_sources):
+            print(f"To read a left-out folder: {cmd} add FOLDER")
     if existing_roots:
         print(f"To stop reading one of them: {cmd} remove FOLDER")
 
@@ -571,6 +604,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             except ValueError as err:
                 print(f"Not this one: {escape_terminal_text(str(err))}", file=sys.stderr)
 
+    added_folders: list[dict[str, Any]] = []
     for folder in folders:
         try:
             validated = validate_project_folder(
@@ -590,6 +624,9 @@ def _cmd_setup(args: argparse.Namespace) -> int:
             selected_sources.append(src)
             used_ids.add(src["id"])
             existing_roots.append(real_root)
+        match = next((s for s in selected_sources if same_path_identity(s["root"], real_root)), None)
+        if match is not None and match not in added_folders:
+            added_folders.append(match)
 
     cfg["sources"] = selected_sources
     raw_notes = registered.get("agent_notes")
@@ -754,6 +791,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         else:
             print(f"Done. {_how_many(summary['indexed'], 'file')} in the index.")
             with closing(connect(ddir / "index.db")) as db:
+                _print_left_out_for(db, cfg, ddir, added_folders)
                 for sentence in unreadable_chats(db, cfg):
                     print(escape_terminal_text(sentence))
             print()
@@ -791,11 +829,10 @@ def _cmd_add(args: argparse.Namespace) -> int:
     sources_list = [dict(s) for s in cfg.get("sources", [])]
     used_ids = {s["id"] for s in sources_list}
     real_root, _ = canonical_disk_path(validated)
-    already = any(same_path_identity(s["root"], real_root) for s in sources_list)
-
-    if not already:
-        src = make_folder_source(validated, used_ids)
-        sources_list.append(src)
+    target_src = next((s for s in sources_list if same_path_identity(s["root"], real_root)), None)
+    if target_src is None:
+        target_src = make_folder_source(validated, used_ids)
+        sources_list.append(target_src)
         cfg["sources"] = sources_list
         save_config(cfg, cdir)
         print(f"Added folder {escape_terminal_text(real_root)}")
@@ -811,6 +848,8 @@ def _cmd_add(args: argparse.Namespace) -> int:
         )
         return 0
     print(f"Indexed {summary['indexed']} file(s).")
+    with closing(connect(ddir / "index.db")) as db:
+        _print_left_out_for(db, cfg, ddir, [target_src])
     return 0
 
 
@@ -1050,10 +1089,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
     for folder in st.get("folders", []):
         f_status = folder.get("status")
         status_note = f" [{f_status}]" if f_status not in (None, "ok") else ""
+        left_out = folder.get("left_out") or []
+        lo_note = f" (left out: {escape_terminal_text(format_left_out_names(left_out))})" if left_out else ""
         fid = escape_terminal_text(str(folder["id"]))
         fkind = escape_terminal_text(str(folder["kind"]))
         froot = escape_terminal_text(str(folder["root"]))
-        print(f"  {fid} ({fkind}): {froot}{status_note}")
+        print(f"  {fid} ({fkind}): {froot}{status_note}{lo_note}")
     skipped_items = st.get("skipped_items") or []
     skipped_more = int(st.get("skipped_more") or 0)
     if skipped_items:

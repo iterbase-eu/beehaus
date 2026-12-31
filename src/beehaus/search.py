@@ -26,6 +26,7 @@ from .policy import (
     policy,
     with_forgotten,
 )
+from .sources import left_out_folders
 from .writer import SKIPPED_EXCLUSION_REASONS, connect, read_refresh_error
 
 _DEFAULT_POLICY = policy
@@ -1658,6 +1659,8 @@ def internal_status(database: str | Path, registry: dict[str, Any]) -> dict[str,
     db_file = Path(database)
     reg = with_forgotten(registry, db_file.parent)
     folders, warnings = _inspect_source_statuses(reg, db_file.parent)
+    for folder in folders:
+        folder["left_out"] = []
     refresh_error = read_refresh_error(db_file.parent)
     if refresh_error:
         warnings.append(refresh_error)
@@ -1694,6 +1697,9 @@ def internal_status(database: str | Path, registry: dict[str, Any]) -> dict[str,
         )
         forgotten = reg.get("_forgotten", frozenset())
         fmatcher = compile_forgotten(forgotten) if forgotten else None
+        left_out_map = left_out_folders(db, reg)
+        for folder in folders:
+            folder["left_out"] = left_out_map.get(str(folder["id"]), [])
         ph = ",".join("?" * len(SKIPPED_EXCLUSION_REASONS))
         excl_rows = db.execute(
             f"SELECT reason, path FROM exclusions WHERE reason IN ({ph}) ORDER BY rowid",

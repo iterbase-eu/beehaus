@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import fnmatch
+from itertools import islice
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .config import (
     MOVED,
@@ -17,6 +18,7 @@ from .config import (
     home_dir,
     validate_source_root,
 )
+from .extract import READ_DOCUMENT_MAX_BYTES
 from .policy import (
     ForgottenMatcher,
     chat_endings,
@@ -33,6 +35,50 @@ _CHAT_PLACES = {
     "gemini-cli": re.compile(r"[^/]+/chats/session-[^/]+"),
 }
 _NO_CHAT_ENDINGS = frozenset({"tmp", "lock", "part", "bak", "log", "md", "txt"})
+REPORTABLE_LEFT_OUT_NAMES = frozenset({"history", "scratch", "backup", "backups", "data", "worktrees", "build", "dist", "target", "vendor", "tmp"})
+LEFT_OUT_ENTRY_LIMIT = 2000
+LEFT_OUT_FOLDER_LIMIT = 50
+
+
+def format_left_out_names(names: Sequence[str]) -> str:
+    items = list(names)
+    return ", ".join(items) if len(items) <= 3 else f"{', '.join(items[:2])} and {len(items) - 2} more"
+
+
+def left_out_folders(
+    db: Any, registry: dict[str, Any], *, source_ids: set[str] | None = None,
+    max_folders: int = LEFT_OUT_FOLDER_LIMIT, max_entries: int = LEFT_OUT_ENTRY_LIMIT,
+) -> dict[str, list[str]]:
+    """Return reportable left-out relative folders per source_id by probing exclusions with walk_source."""
+    all_sources = [(s, os.path.normpath(os.path.abspath(str(s["root"])))) for s in registry.get("sources", ()) if isinstance(s, dict) and s.get("root")]
+    doc_sources = sorted(
+        [(str(s["id"]), root) for s, root in all_sources if not s.get("transcript") and (source_ids is None or s.get("id") in source_ids)],
+        key=lambda item: len(Path(item[1]).parts), reverse=True,
+    )
+    if not doc_sources:
+        return {}
+    all_roots = {root for _, root in all_sources}
+    fmatcher = compile_forgotten(registry.get("_forgotten"))
+    candidates: list[tuple[int, str, str, str, str]] = []
+    for (raw_path,) in db.execute("SELECT DISTINCT path FROM exclusions WHERE reason IN ('denied-directory-or-backup', 'runtime-data')"):
+        folder = str(raw_path or "").rstrip("/")
+        if folder in all_roots or os.path.basename(folder).lower() not in REPORTABLE_LEFT_OUT_NAMES:
+            continue
+        if fmatcher is not None and fmatcher.matches(folder, already_real=True, is_dir=True):
+            continue
+        for src_id, root in doc_sources:
+            prefix = "/" if root == "/" else root + "/"
+            if folder.startswith(prefix):
+                rel = folder[len(prefix) :].replace("\\", "/")
+                candidates.append((rel.count("/"), rel.lower(), rel, src_id, folder))
+                break
+    out: dict[str, list[str]] = {}
+    for _d, _low, rel, src_id, folder in sorted(candidates)[:max_folders]:
+        probe_src = {"id": "_left_out_probe", "root": folder, "kind": "doc", "visibility": "local"}
+        deeper = [s for s, root in all_sources if root.startswith(folder + "/")]
+        if walk_source(probe_src, {**registry, "sources": [probe_src, *deeper]}, forgotten_matcher=fmatcher, probe_limit=max_entries)[0]:
+            out.setdefault(src_id, []).append(rel)
+    return out
 
 
 def is_valid_utf8_str(value: str) -> bool:
@@ -211,6 +257,7 @@ def walk_source(
     beehaus_config_dir: Path | None = None,
     compiled: tuple[Any, ...] | None = None,
     forgotten_matcher: ForgottenMatcher | None = None,
+    probe_limit: int | None = None,
 ) -> tuple[list[Path], list[tuple[str, str]]]:
     data_dir_override = beehaus_data_dir
     if data_dir_override is None and registry.get("_beehaus_data_dir"):
@@ -248,16 +295,18 @@ def walk_source(
 
     # Walk from the already-resolved root skipping symlinks before calling policy().
     # Every path built beneath root_str with symlinks excluded is guaranteed real.
+    seen_entries = 0
     stack: list[str] = [root_str]
     while stack:
-        cur_dir = stack.pop()
+        cur_dir = stack.pop(0) if probe_limit else stack.pop()
         try:
             with os.scandir(cur_dir) as it:
-                entries = list(it)
+                entries = list(islice(it, max(0, probe_limit - seen_entries))) if probe_limit else list(it)
         except OSError:
             exclusions.append(("walk-error", safe_utf8_str(cur_dir)))
             continue
 
+        seen_entries += len(entries)
         at_root = cur_dir == root_str
         subdirs: list[str] = []
         for entry in entries:
@@ -329,7 +378,16 @@ def walk_source(
                 rel = epath[len(root_prefix) :].replace("\\", "/")
                 if not any(rx.match(rel) for rx in pattern_res):
                     continue
+            if probe_limit:
+                try:
+                    if entry.stat(follow_symlinks=False).st_size <= READ_DOCUMENT_MAX_BYTES:
+                        return [Path(epath)], exclusions
+                except OSError:
+                    pass
+                continue
             paths.append(Path(epath))
+        if probe_limit and seen_entries >= probe_limit:
+            break
         if subdirs:
-            stack.extend(reversed(subdirs))
+            stack.extend(subdirs if probe_limit else reversed(subdirs))
     return paths, exclusions
