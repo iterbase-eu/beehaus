@@ -144,6 +144,25 @@ class LimitsTest(LongChatsCase):
         self.refresh()
         self.assertEqual(self.remembered()[str(self.chat)]["reason"], "binary-nul")
 
+    def test_short_first_line_before_nul_damage_keeps_the_chat(self) -> None:
+        for head in (b"{}\n", b"\n", b"\xef\xbb\xbf\n"):
+            with self.subTest(head=head):
+                stream = io.BytesIO(head + b"\x00" * 100 + b"\n" + said("one swallow"))
+                _, text = extract.extract_from_binary_stream(stream, self.chat, "claude")
+                self.assertEqual(text, "one swallow")
+
+    def test_utf16_keeps_unicode_line_separators_inside_json(self) -> None:
+        for sep in ("\u2028", "\u2029", "\u0085"):
+            with self.subTest(sep=repr(sep)):
+                raw = (
+                    json.dumps({"type": "user", "message": {"content": f"before{sep}swallow"}}, ensure_ascii=False)
+                    + "\r\n"
+                    + json.dumps({"type": "user", "message": {"content": "second kestrel"}})
+                    + "\n"
+                )
+                _, text = extract.extract_from_binary_stream(io.BytesIO(raw.encode("utf-16")), self.chat, "claude")
+                self.assertEqual(text, f"before{sep}swallow\nsecond kestrel")
+
     def test_no_chat_is_left_out_because_of_its_size(self) -> None:
         self.limit(writer, "CHAT_MAX_BYTES", 10)
         self.add(said("one zebrafinch"))
@@ -268,6 +287,62 @@ class ChatInUseTest(LongChatsCase):
         self.assertFalse(self.finds("goldcrests"))
         self.refresh(now_ts=NOW + 4.1)
         self.assertTrue(self.finds("goldcrests"))
+
+    def test_a_chat_that_ran_out_of_memory_keeps_old_passages_waits_and_shows_in_status(self) -> None:
+        self.limit(writer, "SLOW_SECONDS", 0.1)
+        self.add(said("one swallow"))
+        self.refresh(now_ts=NOW)
+        self.add(said("two zebrafinches"))
+        with mock.patch.object(writer, "extract_from_binary_stream", side_effect=MemoryError):
+            first = self.refresh(now_ts=NOW, file_timeout_seconds=0.2)
+        self.assertTrue(first["complete"])
+        self.assertEqual(first["skipped"], 1)
+        self.assertTrue(self.finds("swallow"))
+        self.assertFalse(self.finds("zebrafinches"))
+        self.assertEqual(self.remembered()[str(self.chat)]["reason"], "file-memory")
+        status = search.internal_status(self.data / "index.db", self.reg)
+        self.assertEqual(status["skipped_items"], [{"name": self.chat.name, "reason": "file-memory"}])
+        # Unchanged file stays skipped without retrying during background refresh
+        self.assertEqual(self.refresh(now_ts=NOW + 1.0, file_timeout_seconds=0.2)["skipped"], 1)
+        # Changed file still waits 20x the time limit before a background refresh retries it
+        self.add(said("three goldcrests"))
+        self.refresh(now_ts=NOW + 3.9, file_timeout_seconds=0.2)
+        self.assertTrue(self.finds("swallow"))
+        self.assertFalse(self.finds("goldcrests"))
+        self.refresh(now_ts=NOW + 4.1, file_timeout_seconds=0.2)
+        self.assertTrue(self.finds("goldcrests"))
+        # Manual refresh does not wait
+        self.add(said("four wrens"))
+        with mock.patch.object(writer, "extract_from_binary_stream", side_effect=MemoryError):
+            self.refresh(now_ts=NOW + 10.0, file_timeout_seconds=0.2)
+        self.assertEqual(self.refresh(now_ts=NOW + 10.5, file_timeout_seconds=0.2, retry_remembered=True)["changed"], 1)
+        self.assertTrue(self.finds("wrens"))
+
+    def test_an_inplace_overwrite_while_reading_heals_on_the_next_refresh(self) -> None:
+        old_block = said("old swallow " + "a" * 500) * 3000
+        new_block = said("new zebrafinch " + "b" * 500) * 3005
+        self.chat.write_bytes(old_block)
+        orig_readinto = extract.FirstBytes.readinto
+        swapped = [False]
+
+        def overwrite_mid_read(stream_self: extract.FirstBytes, buf: object) -> int:
+            count = orig_readinto(stream_self, buf)
+            if not swapped[0]:
+                swapped[0] = True
+                self.chat.write_bytes(new_block)
+            return count
+
+        with mock.patch.object(extract.FirstBytes, "readinto", overwrite_mid_read):
+            self.refresh()
+        self.assertEqual(self.refresh()["changed"], 1)
+        self.assertTrue(self.finds("zebrafinch"))
+        self.assertFalse(self.finds("swallow"))
+        _, expected_text = extract.extract(self.chat, "claude")
+        with sqlite3.connect(self.data / "index.db") as db:
+            doc_id = db.execute("SELECT id FROM documents").fetchone()[0]
+            lines, total = writer.lines_from_passages(db, doc_id, 1, 5000)
+        db.close()
+        self.assertEqual(("\n".join(lines), total), (expected_text, expected_text.count("\n") + 1))
 
     def test_a_forgotten_slow_chat_leaves_no_trace(self) -> None:
         self.limit(writer, "SLOW_SECONDS", 0.0)

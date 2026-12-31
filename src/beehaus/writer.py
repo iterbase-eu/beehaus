@@ -62,6 +62,7 @@ SKIPPED_EXCLUSION_REASONS = frozenset({
     "special-file",
     "walk-error",
     "file-timeout",
+    "file-memory",
     "file-error",
     "binary-nul",
     "file-too-large",
@@ -781,13 +782,13 @@ def _should_skip_remembered(
     if entry is None or (retry_remembered and entry.get("reason") != "empty-transcript"):
         return False
     if tuple(entry["sig"]) != current_sig:
-        return entry.get("reason") == "file-timeout" and _still_waits(entry, now_epoch)
+        return entry.get("reason") in ("file-timeout", "file-memory") and _still_waits(entry, now_epoch)
     if entry.get("version") != _beehaus.__version__:
         return False
     age = now_epoch - float(entry.get("recorded_at", 0.0))
     if age < 0 or age >= REMEMBERED_RETRY_SECONDS:
         return False
-    if entry.get("reason") == "file-timeout":
+    if entry.get("reason") in ("file-timeout", "file-memory"):
         return current_timeout <= float(entry.get("timeout", 0.0)) + 1e-6
     return entry.get("reason") in SETTLED_REASONS
 
@@ -1159,19 +1160,20 @@ def update_database(
                     delete_doc_fts(db, old[0])
                     db.execute("DELETE FROM documents WHERE id=?", (old[0],))
                     stats["removed"] += 1
-            except ProcessingTimeout:
+            except (ProcessingTimeout, MemoryError) as exc:
                 try:
                     db.execute("ROLLBACK TO SAVEPOINT bh_file")
                     db.execute("RELEASE SAVEPOINT bh_file")
                 except sqlite3.Error:
                     pass
+                reason = "file-memory" if isinstance(exc, MemoryError) else "file-timeout"
                 if current_sig is not None:
                     new_remembered[key] = _make_remembered_entry(
-                        current_sig, "file-timeout", current_timeout, now_epoch
+                        current_sig, reason, current_timeout, now_epoch
                     )
                 else:
                     bad.append(key)
-                exclusions.append(("file-timeout", safe_utf8_str(key)))
+                exclusions.append((reason, safe_utf8_str(key)))
             except Exception as exc:
                 try:
                     db.execute("ROLLBACK TO SAVEPOINT bh_file")

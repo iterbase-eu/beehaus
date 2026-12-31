@@ -562,12 +562,12 @@ def _jsonl_lines(stream: BinaryIO) -> Iterator[str]:
     """
     head = stream.read(4)
     if head.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        yield from decode_text_bytes(head + stream.read(TRANSCRIPT_MAX_BYTES - len(head))).splitlines()
+        yield from re.split(r"\r\n|\r|\n", decode_text_bytes(head + stream.read(TRANSCRIPT_MAX_BYTES - len(head))))
         return
     head = head[3:] if head.startswith(codecs.BOM_UTF8) else head
     first = True
-    while piece := head + stream.readline(CHAT_LINE_MAX + 1):
-        head = b""
+    while piece := (head[: nl + 1] if (nl := head.find(b"\n")) != -1 else head + stream.readline(CHAT_LINE_MAX + 1)):
+        head = head[nl + 1 :] if nl != -1 else b""
         damaged = b"\x00" in piece
         if damaged and first:
             raise BinaryFileError("file contains NUL characters")
