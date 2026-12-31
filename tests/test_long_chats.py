@@ -330,6 +330,20 @@ class PassagesTest(LongChatsCase):
         self.add(said("one more"))
         self.assertTrue(self.read()["appended"])
 
+    def test_a_compressed_chat_counts_as_long_at_an_eighth_of_the_size(self) -> None:
+        row = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "one swallow\n" * 200}]}
+        data = (json.dumps({"type": "response_item", "payload": row}) + "\n").encode()
+        packed = b"\x28\xb5\x2f\xfd\xa0" + len(data).to_bytes(4, "little") + (len(data) << 3 | 1).to_bytes(3, "little") + data
+        self.reg["sources"][0].update(kind="codex", include_patterns=["*.jsonl.zst"])
+        self.chat = self.chat.with_name("rollout-a.jsonl.zst")
+        self.chat.write_bytes(packed)
+        self.refresh()
+        with mock.patch.object(guards, "extract_from_binary_stream", side_effect=ZeroDivisionError):
+            with mock.patch.object(guards, "TRANSCRIPT_MAX_BYTES", 8 * len(packed) - 8):
+                self.assertEqual(self.read(limit_lines=1)["content"], "one swallow")
+            with mock.patch.object(guards, "TRANSCRIPT_MAX_BYTES", 8 * len(packed)), self.assertRaises(ZeroDivisionError):
+                self.read()
+
     def test_a_long_chat_stays_readable_when_a_refresh_came_after_the_search(self) -> None:
         self.add(said("one swallow\n" * 200))
         self.refresh()
