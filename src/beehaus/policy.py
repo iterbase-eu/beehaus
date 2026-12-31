@@ -868,9 +868,14 @@ def policy(
                     or part.endswith((".bak", ".backup"))
                 ):
                     return {"ok": False, "code": "DENIED", "reason": "denied-directory-or-backup"}
-            lowered = "/" + rel_lower
-            if not chats and "/data/" in lowered and "/docs/data/" not in lowered:
-                return {"ok": False, "code": "DENIED", "reason": "runtime-data"}
+            if not chats and "data" in rel_lower:
+                dir_flag = is_dir_checked
+                if dir_flag is None and (rel_lower == "data" or rel_lower.endswith("/data")):
+                    dir_flag = os.path.isdir(cand_str)
+                    is_dir_checked = dir_flag
+                lowered = "/" + rel_lower + ("/" if dir_flag else "")
+                if "/data/" in lowered and "/docs/data/" not in lowered:
+                    return {"ok": False, "code": "DENIED", "reason": "runtime-data"}
             include_dirs = src[10]
             if include_dirs:
                 slash_pos = rel_str.find("/")

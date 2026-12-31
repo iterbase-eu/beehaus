@@ -243,6 +243,8 @@ def walk_source(
     compiled = compiled if compiled is not None else compile_registry(registry)
     fmatcher = forgotten_matcher if forgotten_matcher is not None else compile_forgotten(registry.get("_forgotten"))
     root_prefix = "/" if root_str == "/" else root_str + "/"
+    source_id = source["id"]
+    other_roots = {src[1] for src in compiled[0] if src[3] != source_id and src[1] != root_str}
 
     # Walk from the already-resolved root skipping symlinks before calling policy().
     # Every path built beneath root_str with symlinks excluded is guaranteed real.
@@ -281,7 +283,8 @@ def walk_source(
                         inode=entry.inode(),
                     )
                     if verdict["ok"]:
-                        subdirs.append(epath)
+                        if epath not in other_roots:
+                            subdirs.append(epath)
                     else:
                         exclusions.append((verdict["reason"], safe_utf8_str(epath)))
                     continue
@@ -311,6 +314,8 @@ def walk_source(
                 ):
                     reason = "unknown-chat-form"
                 exclusions.append((reason, safe_utf8_str(epath)))
+                continue
+            if verdict.get("source_id") != source_id:
                 continue
             dot = name.rfind(".")
             suffix = name[dot:].lower() if 0 < dot < len(name) - 1 else ""
