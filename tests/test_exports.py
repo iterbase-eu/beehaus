@@ -17,7 +17,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from beehaus import cli, config, exports, guards, policy, search, writer
+from beehaus import cli, config, exports, guards, mcp_server, policy, search, writer
 
 
 def _make_chatgpt_conv(
@@ -964,6 +964,30 @@ class ExportsTest(unittest.TestCase):
         for word, day_said in (("swallow", "2024-05-06T12:53:00Z"), ("zebrafinch", "2024-06-05T12:53:00Z")):
             rc, out, err = self._run_cli(["search", word, "--json"])
             self.assertEqual([hit["modified_time"] for hit in json.loads(out)["results"]], [day_said], err)
+
+    def test_answers_for_an_agent_have_these_fields_and_every_date_as_a_date(self) -> None:
+        chat = _make_chatgpt_conv("c1", "t", [("user", "one swallow", 1715000000.0)])
+        rc, out, err = self._run_cli(["import", str(self._export("one.json", [chat])), "--yes"])
+        self.assertEqual((rc, out.splitlines()[0]), (0, "ChatGPT, 1 chat from May 2024"), err)
+        server = mcp_server.BeehausMcpServer()
+
+        def ask(tool: str, **arguments: object) -> dict:
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+            answer = server.handle_message(json.dumps(call))
+            assert isinstance(answer, dict)
+            return json.loads(answer["result"]["content"][0]["text"])
+
+        found = ask("search", query="swallow")
+        self.assertEqual(list(found), ["query_sent", "rung", "relaxed", "count", "refreshing", "hits"])
+        hit = found["hits"][0]
+        self.assertEqual(
+            list(hit), ["path", "title", "snippet", "heading", "start_line", "end_line", "modified_time", "kind"]
+        )
+        near = ask("timeline", around_path=hit["path"])
+        self.assertEqual(list(near), ["count", "center_time", "window_seconds", "refreshing", "items"])
+        self.assertEqual(list(near["items"][0]), ["path", "title", "modified_time", "delta_seconds", "kind"])
+        self.assertEqual({hit["modified_time"], near["center_time"], near["items"][0]["modified_time"]}, {"2024-05-06T12:53:00Z", "2024-05-06T12:53:20Z"})
+        self.assertIsNone(ask("timeline", since="1d")["center_time"])
 
     def test_every_form_of_a_time_counts_on_every_python(self) -> None:
         noon = datetime.datetime(2025, 5, 1, 12, tzinfo=datetime.timezone.utc).timestamp()

@@ -637,6 +637,11 @@ def _heavy_enough(
 # On the last step 2 is the id of the passage until the hits are chosen.
 
 
+def iso_time(seconds: float) -> str:
+    """A date that an agent can read."""
+    return datetime.datetime.fromtimestamp(seconds, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _when(row: tuple[Any, ...]) -> int:
     """When the passage was said. For documents, or if nobody knows, when the file was changed last."""
     return row[15] or row[3]
@@ -1403,9 +1408,7 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
     looks = [(token, _look(token)) for token in weight]
     for row in found:
         mtime_s = _when(row) / 1e9
-        mtime_iso = datetime.datetime.fromtimestamp(mtime_s, tz=datetime.timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        mtime_iso = iso_time(mtime_s)
         text = row[2] or ""
         if isinstance(text, int):  # from the last step, so expr is still the right one
             text = db.execute(f"SELECT {snippet} FROM chunks_fts WHERE chunks_fts MATCH ? AND rowid=?", [expr, text]).fetchone()[0]
@@ -1593,9 +1596,7 @@ def _timeline_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict
         if not _allowed_hit(row[0], registry, compiled, fmatcher):
             continue
         mtime_s = row[2] / 1e9
-        mtime_iso = datetime.datetime.fromtimestamp(mtime_s, tz=datetime.timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        mtime_iso = iso_time(mtime_s)
         item: dict[str, Any] = {
             "path": row[0],
             "title": row[1],

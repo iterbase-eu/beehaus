@@ -2,6 +2,11 @@
 
 All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are documented in this file.
 
+## 1.5.1
+
+- Your agent gets every date as a date: `modified_time` for a hit, and now `center_time` for the middle of the timeline. The same dates as a long number of seconds (`mtime`, `center_mtime`) are gone from its answers. `--json` in the terminal still has them.
+- `beehaus import` says "from May 2024" if all chats are from one month.
+
 ## 1.5.0
 
 - **Chats from ChatGPT and claude.ai.** Both give you all your chats as a ZIP file if you ask for it in their settings. `beehaus import FILE` says what it found, asks, cuts out keys and passwords and saves one text file for each chat in its own folder. Your agent then finds them like all others. Do it again with a newer file whenever you like.

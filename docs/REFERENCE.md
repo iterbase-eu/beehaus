@@ -146,7 +146,7 @@ Full-text search across indexed project documents and AI agent chats. Every retu
 | `syntax` | string | no | `plain`, `boolean` (default `plain`) | Query syntax. |
 | `ranking` | string | no | `hybrid`, `bm25`, `recent` (default `hybrid`) | Result ranking mode. |
 
-Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `mtime`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title, the five rarest at most). For a chat, `modified_time` and `mtime` are the time when the end of the passage was said, for everything else the time when the file was changed. `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
+Returns `query_sent`, `rung`, `relaxed`, `count`, `refreshing`, and `hits` (each with `path`, `title`, `snippet`, `heading`, `start_line`, `end_line`, `modified_time`, `kind`, and `missing` if some words of the query are neither in the passage nor in the title, the five rarest at most). For a chat, `modified_time` is the time when the end of the passage was said, for everything else the time when the file was changed. `rung` is the step of the first hit. If the first index is still building, returns `building: true` and `files_done`. If the last background refresh failed, includes `refresh_error` and `warning`.
 
 ### `read`
 
@@ -174,7 +174,7 @@ List indexed documents and chats chronologically around a file, around a timesta
 | `chats` | string | no | `include`, `exclude`, `only` (default `include`) | Whether agent chats participate. |
 | `limit` | integer | no | 1 to 50, default `20` | Maximum items to return. |
 
-Returns `count`, `center_mtime`, `window_seconds`, `refreshing`, and `items` (each with `path`, `title`, `modified_time`, `mtime`, `delta_seconds`, and `kind`).
+Returns `count`, `center_time`, `window_seconds`, `refreshing`, and `items` (each with `path`, `title`, `modified_time`, `delta_seconds`, and `kind`).
 
 ### `status`
 

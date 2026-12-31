@@ -16,7 +16,7 @@ from .extract import READ_LINES_DEFAULT, READ_LINES_MAX
 from .guards import GuardError, ReadSession, new_untrusted_tag_id, read_guarded, wrap_untrusted
 from .policy import ForgottenListError, load_forgotten
 from .register import beehaus_shell_command
-from .search import internal_search, internal_status, internal_timeline
+from .search import internal_search, internal_status, internal_timeline, iso_time
 from .writer import (
     REFRESH_STALE_SECONDS,
     is_refresh_running,
@@ -55,7 +55,7 @@ TOOLS: list[dict[str, Any]] = [
             "Search this user's past chats with coding agents and their notes, on this computer. "
             "Use it before you say you do not know something about their projects, before you ask them "
             "for a fact or a decision, and before you solve a problem that may be solved already. "
-            "Returns ranked snippets with path, title, heading, start_line, end_line, modified_time, and kind. "
+            "Returns ranked snippets with path, title, heading, start_line, end_line, modified_time (in a chat the time when the passage was said), and kind. "
             "missing lists the search words that a hit has neither in its passage nor in its title, the five rarest at most. "
             "Only returned paths become readable with read in this server process. "
             f"{_PATH_UNTRUSTED_NOTE} {_TAG_ID_NOTE}"
@@ -394,7 +394,6 @@ class BeehausMcpServer:
                 "start_line": row["start_line"],
                 "end_line": row["end_line"],
                 "modified_time": row["modified_time"],
-                "mtime": row["mtime"],
                 "kind": row["kind"],
             }
             if row.get("missing"):
@@ -478,12 +477,12 @@ class BeehausMcpServer:
             policy_version=int(result["policy_version"]),
         )
         tag_id = new_untrusted_tag_id()
+        center = result["center_mtime"]
         items = [
             {
                 "path": row["path"],
                 "title": wrap_untrusted(row.get("title") or "", tag_id=tag_id),
                 "modified_time": row["modified_time"],
-                "mtime": row["mtime"],
                 "delta_seconds": row["delta_seconds"],
                 "kind": row["kind"],
             }
@@ -492,7 +491,7 @@ class BeehausMcpServer:
         return _tool_ok(
             {
                 "count": len(items),
-                "center_mtime": result["center_mtime"],
+                "center_time": None if center is None else iso_time(center),
                 "window_seconds": result["window_seconds"],
                 "refreshing": refreshing,
                 "items": items,

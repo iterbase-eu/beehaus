@@ -448,7 +448,8 @@ def import_chats(file_path: str, *, yes: bool, prompt_yes_no: Any, short_path: A
         if found["start"] is not None and found["end"] is not None:
             start = datetime.fromtimestamp(found["start"], tz=timezone.utc)
             end = datetime.fromtimestamp(found["end"], tz=timezone.utc)
-            line = f"{line} from {_MONTHS[start.month - 1]} {start.year} to {_MONTHS[end.month - 1]} {end.year}"
+            first, last = (f"{_MONTHS[when.month - 1]} {when.year}" for when in (start, end))
+            line = f"{line} from {first}" if first == last else f"{line} from {first} to {last}"
         print(escape_text(f"{line}, {found['damaged']:,} damaged left out" if found["damaged"] else line))
         if found["stopped"]:
             print(f"Stopped after {count:,} {word}: {found['stopped']}.", file=sys.stderr)
