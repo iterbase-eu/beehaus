@@ -256,6 +256,24 @@ class SearchStairsTest(unittest.TestCase):
         self.assertIn("[[caf\u00e9]] [[lait]] 100\u20ac", text)
         self.assertEqual(text, json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":")))
 
+    def test_more_of_the_question_beats_one_word_that_stands_there_often(self) -> None:
+        _, db_dir, reg = self.make_index(
+            {
+                "often.md": "rarealpha " * 6 + "\n",
+                "more.md": "rarealpha rarebravo " + "spacerword " * 25 + "\n",
+                "third.md": "rarecharlie " + "otherword " * 90 + "\n",
+            }
+        )
+
+        def order(ranking: str) -> list[str]:
+            request = {"query": "rarealpha rarebravo rarecharlie", "limit": 2, "ranking": ranking}
+            res = search.internal_search(db_dir / "index.db", request, reg)
+            self.assertEqual(res["rung"], 6)
+            return [Path(h["path"]).name for h in res["results"]]
+
+        self.assertEqual(order("bm25"), ["often.md", "more.md"])
+        self.assertEqual(order("hybrid"), ["more.md", "often.md"])
+
     def test_written_or_waives_floor(self) -> None:
         docs = {f"c{n:02d}.md": f"commonword item{n:02d}\n" for n in range(14)}
         _, db_dir, reg = self.make_index(docs, pad=16)

@@ -614,6 +614,7 @@ def _heavy_enough(
     """Pass on the passages of the last step whose words weigh enough. The best ones come first,
     so after LAST_STEP_MAX_ROWS there is nothing left worth looking at."""
     forms = [(_forms(token), value) for token, value in weight.items()]
+    whole = sum(weight.values())
     passed: set[str] = set()
     for row in itertools.islice(rows, LAST_STEP_MAX_ROWS):
         if max_per_doc == 1 and row[0] in passed:
@@ -627,7 +628,8 @@ def _heavy_enough(
         # The index says that a word is there. If Python sees none, it reads this script differently.
         if found >= need or not found:
             passed.add(row[0])
-            yield row
+            # The score counts as much as the passage has of the question. So two of its words beat one that stands there often.
+            yield (*row[:13], row[13] * max(found, need) / whole, *row[14:])
 
 
 # Row layout in search:

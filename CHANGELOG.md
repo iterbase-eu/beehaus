@@ -2,6 +2,10 @@
 
 All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are documented in this file.
 
+## 1.3.1
+
+- On the last step of the search, a passage that has more of the question now stands higher than one that repeats a single word of it.
+
 ## 1.3.0
 
 - **The search goes on until the list is full.** Until now it stopped at the first step that found anything, and your agent often got a single chat, sometimes the wrong one. On a public test with 470 questions, a right chat is now among the first five for 97% of the whole sentences (1.2.0: 75%) and for 99% of the short searches (1.2.0: 93%).
