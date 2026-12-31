@@ -1187,14 +1187,14 @@ class InstallScriptClaimsTest(install_helper.InstallCase):
             "when it was indexed, and secrets are removed from them once more."
         )
         self._assert_in_safety_doc(
-            "Chats have no size limit: Beehaus reads them until it has 32 million characters of what was said, or "
+            "Chats have no size limit: Beehaus reads them until it has 64 million characters of what was said, or "
             "until the time limit. Three limits stay for chats: a single line of more than 64 MiB is left out, a "
             "compressed chat is unpacked up to 256 MiB, and a chat that is one JSON value or UTF-16 is read up "
             "to 32 MiB."
         )
         mib = 1024 * 1024
         self.assertEqual((extract.TRANSCRIPT_MAX_BYTES, extract.CHAT_UNPACKED_MAX), (32 * mib, 256 * mib))
-        self.assertEqual((extract.CHAT_LINE_MAX, extract.CHAT_TEXT_MAX), (64 * mib, 32_000_000))
+        self.assertEqual((extract.CHAT_LINE_MAX, extract.CHAT_TEXT_MAX), (64 * mib, 64_000_000))
         self.assertEqual((writer.SLOW_SECONDS, writer.SLOW_WAIT), (1.0, 20.0))
         # What these limits do is in tests/test_long_chats.py.
 

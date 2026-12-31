@@ -383,7 +383,7 @@ def read_long_chats_again(db: sqlite3.Connection) -> None:
     """Let the next refresh read long chats once more, because older versions read only their first 32 MB."""
     if db.execute("SELECT 1 FROM meta WHERE key='whole_chats'").fetchone() is None:
         db.execute(
-            "UPDATE documents SET extracted_sha256=NULL WHERE kind NOT IN ('doc', 'concept') "
+            "UPDATE documents SET extracted_sha256=NULL WHERE kind IN ('claude', 'codex', 'antigravity', 'gemini-cli') "
             "AND (size_bytes>? OR path LIKE '%.zst')",
             (TRANSCRIPT_MAX_BYTES,),
         )
