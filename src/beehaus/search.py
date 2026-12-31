@@ -12,7 +12,7 @@ import sqlite3
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 from .config import canonical_disk_path, validate_source_root
 from .guards import clean_highlighted_snippet
@@ -59,7 +59,6 @@ RELAX_MAX_CANDIDATES = 24
 LAST_STEP = 6
 LAST_STEP_SHARE = 0.25
 LAST_STEP_MAX_PASSAGES = 20_000
-LAST_STEP_MAX_ROWS = 150
 MISSING_MAX = 5
 # A word counts as too common when more than half of all passages have it. In a small index that
 # would be nearly every word, so the rule starts at this many passages.
@@ -609,16 +608,14 @@ def _forms(token: str) -> tuple[str, ...]:
 
 
 def _heavy_enough(
-    rows: Iterable[tuple[Any, ...]], weight: dict[str, float], need: float, max_per_doc: int
-) -> Iterator[tuple[Any, ...]]:
-    """Pass on the passages of the last step whose words weigh enough. The best ones come first,
-    so after LAST_STEP_MAX_ROWS there is nothing left worth looking at."""
+    rows: Iterable[tuple[Any, ...]], weight: dict[str, float], need: float
+) -> list[tuple[Any, ...]]:
+    """The passages of the last step whose words weigh enough, the best ones first. A score counts as much
+    as the passage has of the question. So two of its words beat one that stands there often."""
     forms = [(_forms(token), value) for token, value in weight.items()]
     whole = sum(weight.values())
-    passed: set[str] = set()
-    for row in itertools.islice(rows, LAST_STEP_MAX_ROWS):
-        if max_per_doc == 1 and row[0] in passed:
-            continue
+    heavy = []
+    for row in rows:
         plain = _plain(row[14])
         # Most passages end here: even with every word that may be in there, they are too light.
         if 0 < sum(value for looks, value in forms if looks[-1].split()[0] in plain) < need:
@@ -627,9 +624,8 @@ def _heavy_enough(
         found = sum(value for looks, value in forms if any(look in body for look in looks))
         # The index says that a word is there. If Python sees none, it reads this script differently.
         if found >= need or not found:
-            passed.add(row[0])
-            # The score counts as much as the passage has of the question. So two of its words beat one that stands there often.
-            yield (*row[:13], row[13] * max(found, need) / whole, *row[14:])
+            heavy.append((*row[:13], row[13] * max(found, need) / whole, *row[14:]))
+    return sorted(heavy, key=lambda row: row[13])
 
 
 # Row layout in search:
@@ -1317,7 +1313,8 @@ def _search_db(db: sqlite3.Connection, request: dict[str, Any], registry: dict[s
         else:
             # Many passages are looked at here, so only those that become hits get a snippet, see below.
             rows = db.execute(sql.replace(snippet, "c.id", 1), [expr, *args[1:]])
-            rows = _heavy_enough(rows, weight, need, max_per_doc)
+            # They come sorted, so after ten for each hit there is nothing left worth looking at.
+            rows = _heavy_enough(itertools.islice(rows, 10 * max(wanted, 10)), weight, need)
         return _collect(
             rows,
             pool,

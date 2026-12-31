@@ -271,8 +271,29 @@ class SearchStairsTest(unittest.TestCase):
             self.assertEqual(res["rung"], 6)
             return [Path(h["path"]).name for h in res["results"]]
 
-        self.assertEqual(order("bm25"), ["often.md", "more.md"])
+        self.assertEqual(order("bm25"), ["more.md", "often.md"])
         self.assertEqual(order("hybrid"), ["more.md", "often.md"])
+
+    def test_the_hit_shows_the_passage_that_has_the_most_of_the_question(self) -> None:
+        one = "# One\n\n" + "rarealpha " * 20 + "wordbefore " * 350
+        two = "# Two\n\nrarealpha rarebravo " + "spacerword " * 25
+        third = "rarecharlie " + "otherword " * 90
+        _, db_dir, reg = self.make_index({"long.md": f"{one}\n\n{two}\n", "third.md": f"{third}\n"})
+        request = {"query": "rarealpha rarebravo rarecharlie", "limit": 2}
+        hit = search.internal_search(db_dir / "index.db", request, reg)["results"][0]
+        self.assertEqual((Path(hit["path"]).name, hit["section_heading"]), ("long.md", "# Two"))
+        self.assertEqual(hit["missing"], ["rarecharlie"])
+
+    def test_a_long_list_gets_full_too(self) -> None:
+        # Every file has four passages, each with one of the two words. Files with long words have the best ones.
+        files = {}
+        for size in range(5, 35):
+            page = "{} " + ("x" * size + " ") * (3600 // (size + 1))
+            files[f"long{size:02d}.md"] = (page + page).format("rarealpha", "rarebravo") * 2 + "\n"
+        _, db_dir, reg = self.make_index(files, pad=90)
+        request = {"query": "rarealpha rarebravo", "limit": 30}
+        res = search.internal_search(db_dir / "index.db", request, reg)
+        self.assertEqual((res["rung"], len(res["results"])), (6, 30))
 
     def test_written_or_waives_floor(self) -> None:
         docs = {f"c{n:02d}.md": f"commonword item{n:02d}\n" for n in range(14)}
