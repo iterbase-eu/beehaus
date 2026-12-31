@@ -380,6 +380,12 @@ def lines_from_passages(
     return "".join(text).split("\n")[first : first + limit], last[0] + last[1].count("\n")
 
 
+def newest_time(times: list[tuple[int, int]], start_line: int, end_line: int) -> int:
+    """The newest time in these lines of a chat, so that "since" never misses a word. 0 means that nobody knows."""
+    first = max(bisect_right(times, (start_line, 2**63)) - 1, 0)
+    return max((when for _, when in times[first : bisect_right(times, (end_line, 2**63))]), default=0)
+
+
 def migrate(db: sqlite3.Connection) -> None:
     names = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
     for name, declaration in (
@@ -1114,12 +1120,8 @@ def update_database(
                             )
                             safe_headings.append(safe_heading)
                             prepared_chunks.append((safe_body, start_line, end_line, safe_heading))
-                    time_lines = [line for line, _ in times]
                     for ordinal, (safe_body, start_line, end_line, safe_heading) in enumerate(prepared_chunks):
-                        # The newest time in it, so that "since" never misses a word. 0 means that nobody knows.
-                        first = max(bisect_right(time_lines, start_line) - 1, 0)
-                        said = [when for _, when in times[first : bisect_right(time_lines, end_line)]]
-                        said_ns = max(said, default=0 if is_transcript else None)
+                        said_ns = newest_time(times, start_line, end_line) if is_transcript else None
                         chunk_id = db.execute(
                             "INSERT INTO chunks(document_id, ordinal, body, start_line, end_line, section_heading, said_ns) "
                             "VALUES(?,?,?,?,?,?,?)",
