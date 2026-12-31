@@ -2,6 +2,13 @@
 
 All notable changes to [Beehaus](https://github.com/iterbase-eu/beehaus) are documented in this file.
 
+## 1.4.0
+
+- **Long chats are searched to their end.** Until now Beehaus read only the first 32 MB of a chat file and left out files of more than 512 MB. An agent writes every tool output into that file, so after some weeks in one chat most of its words could not be found. After the update these chats are read again by themselves.
+- Your agent opens a hit in such a chat at once, at the right place, also in a file of two gigabytes.
+- A chat may grow while Beehaus reads it. If reading takes more than a second, the next look at it waits 20 times as long. `beehaus refresh` doesn't wait.
+- A damaged line in the middle of a chat, as after a power cut, no longer costs the whole chat.
+
 ## 1.3.1
 
 - On the last step of the search, a passage that has more of the question now stands higher than one that repeats a single word of it. The same rule chooses the passage that you see of each chat.

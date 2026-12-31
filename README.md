@@ -35,7 +35,7 @@ Then start a new chat and say: *Set up Beehaus.* Your agent shows you which chat
 
 <p align="center"><img src="docs/house.webp" alt="A house in the night, cut open. A bee flies through its rooms: old chats in the attic, scissors that cut a password out, a honeycomb where every word has a cell, a window where your agent asks and gets a slip of paper, and a bed."></p>
 
-1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your chats stay as they are.
+1. **It reads your old chats.** Claude Code, Codex, Antigravity and Gemini CLI save every chat as a file on your disk. Beehaus takes out what you and the agent said, to the end of the longest chat, and leaves out the tool output. That's most of it: 674 MB of our own chats became an index of 32 MB. Your chats stay as they are.
 2. **It cuts out the keys.** Before anything is stored. `the staging password is hunter2` becomes `the staging password is [removed: SECRET]`.
 3. **It writes down where every word is.** Like the last pages of a cookbook: a word, and the pages it's on.
 4. **Your agent asks.** It sends a question through MCP. Beehaus looks up where the words meet and sends back the best passages, with the date and the place. On our 794 chats that takes about 17 milliseconds.
@@ -195,7 +195,7 @@ Then `read` opens the chat at that line. It is the one tool that could do harm, 
 - it is still inside a folder you picked, and not reached through a link,
 - you haven't told Beehaus to forget it,
 - its name doesn't look like a place for secrets (`.env`, `id_rsa`, `credentials`, ...),
-- it hasn't changed since it was indexed. A chat may have grown at the end.
+- it hasn't changed since it was indexed. A chat may have grown at the end. One of more than 32 MB is shown as it was at the last look.
 
 And the keys are cut out once more on the way, because your file still has them.
 
